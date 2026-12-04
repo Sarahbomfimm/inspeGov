@@ -20,9 +20,29 @@ import {
     writeBatch,
 } from 'firebase/firestore'
 import { auth, db, firebaseReady } from './firebase'
+import {
+    ALL_QUALITY_ITEMS,
+    evaluateQualityAnswers,
+    getPendingReinspectionsCount,
+    isQualityAnswer,
+    isQualityReinspectionStatus,
+    isQualitySector,
+    type QualityAnswer,
+    type QualityInspectionRecord,
+    type QualityNonConformity,
+    type QualityOverallStatus,
+    type QualityReinspectionStatus,
+    type QualityScheduleRecord,
+} from './quality/qualityChecklist'
+import {
+    QualityModule,
+    type QualityReportFilterPreset,
+    type QualityView,
+} from './quality/QualityModule'
 import './App.css'
 
 type HotelKey = 'praia' | 'express'
+type AppModule = 'governance' | 'quality'
 type InspectionStatus = 'Conforme' | 'Retrabalho'
 type NoticeType = 'sucesso' | 'aviso' | 'info'
 type ViewStatusFilter = 'Todos' | InspectionStatus
@@ -84,6 +104,8 @@ interface PriorityRoomItem {
 }
 
 const STORAGE_KEY = 'inspegov-inspections-v1'
+const QUALITY_STORAGE_KEY = 'inspegov-quality-inspections-v1'
+const QUALITY_SCHEDULE_STORAGE_KEY = 'inspegov-quality-schedules-v1'
 const RECOVERY_NOTIFICATION_EMAIL = import.meta.env.VITE_RECOVERY_NOTIFICATION_EMAIL?.trim() ?? ''
 
 
@@ -303,8 +325,17 @@ function App() {
     const [isFilterActive, setIsFilterActive] = useState(false)
     const [activeViewPreset, setActiveViewPreset] = useState<ViewPreset>(null)
     const [isSidebarOpen, setIsSidebarOpen] = useState(false)
+    const [activeModule, setActiveModule] = useState<AppModule>('governance')
     const [workspaceView, setWorkspaceView] = useState<WorkspaceView>('overview')
     const [inspectionSection, setInspectionSection] = useState<InspectionSection>('report')
+    const [qualityView, setQualityView] = useState<QualityView>('overview')
+    const [qualityFilterRequest, setQualityFilterRequest] = useState<{
+        token: number
+        filter: QualityReportFilterPreset
+    } | null>(null)
+    const [isSavingQualityNew, setIsSavingQualityNew] = useState(false)
+    const [isSavingQualityEdit, setIsSavingQualityEdit] = useState(false)
+    const [isSavingQualitySchedule, setIsSavingQualitySchedule] = useState(false)
     const [currentMonthKey, setCurrentMonthKey] = useState(() => getNowValues().month)
     const menuTriggerRef = useRef<HTMLButtonElement | null>(null)
     const quickSidebarRef = useRef<HTMLElement | null>(null)
@@ -339,6 +370,82 @@ function App() {
             return []
         }
     })
+
+    const [qualityRecords, setQualityRecords] = useState<QualityInspectionRecord[]>(() => {
+        const raw = localStorage.getItem(QUALITY_STORAGE_KEY)
+        if (!raw) {
+            return []
+        }
+
+        try {
+            const parsed = JSON.parse(raw) as QualityInspectionRecord[]
+            if (!Array.isArray(parsed)) {
+                return []
+            }
+            return parsed
+        } catch {
+            return []
+        }
+    })
+
+    const [qualitySchedules, setQualitySchedules] = useState<QualityScheduleRecord[]>(() => {
+        const raw = localStorage.getItem(QUALITY_SCHEDULE_STORAGE_KEY)
+        if (!raw) {
+            return []
+        }
+
+        try {
+            const parsed = JSON.parse(raw) as QualityScheduleRecord[]
+            if (!Array.isArray(parsed)) {
+                return []
+            }
+            return parsed
+        } catch {
+            return []
+        }
+    })
+
+    const filteredQualityRecords = useMemo(() => {
+        if (!selectedHotel) return []
+        return qualityRecords.filter((record) => (record.hotel ?? 'praia') === selectedHotel)
+    }, [qualityRecords, selectedHotel])
+
+    const filteredQualitySchedules = useMemo(() => {
+        if (!selectedHotel) return []
+        return qualitySchedules.filter((schedule) => (schedule.hotel ?? 'praia') === selectedHotel)
+    }, [qualitySchedules, selectedHotel])
+
+    const todayPendingScheduleCount = useMemo(() => {
+        const todayDate = getNowValues().date
+        const todaySchedule = filteredQualitySchedules.find((s) => s.date === todayDate)
+        if (!todaySchedule || todaySchedule.uhs.length === 0) return 0
+        const auditedToday = new Set(
+            filteredQualityRecords
+                .filter((r) => r.date === todayDate)
+                .map((r) => r.uh.trim().replace(/^uh\s*/i, '').trim()),
+        )
+        return todaySchedule.uhs.filter(
+            (uhCode) => !auditedToday.has(uhCode.trim().replace(/^uh\s*/i, '').trim()),
+        ).length
+    }, [filteredQualitySchedules, filteredQualityRecords])
+
+    const currentMonthQualityRecords = useMemo(
+        () =>
+            filteredQualityRecords.filter((record) => {
+                const recordMonth = record.month || getMonthFromDate(record.date)
+                return recordMonth === currentMonthKey
+            }),
+        [filteredQualityRecords, currentMonthKey],
+    )
+
+    const qualityPendingCount = useMemo(
+        () =>
+            currentMonthQualityRecords.reduce(
+                (acc, rec) => acc + getPendingReinspectionsCount(rec),
+                0,
+            ),
+        [currentMonthQualityRecords],
+    )
 
     const filteredRecords = useMemo(() => {
         if (!selectedHotel) return []
@@ -633,6 +740,8 @@ function App() {
         if (!currentUser) {
             if (!isAuthLoading) {
                 setRecords([])
+                setQualityRecords([])
+                setQualitySchedules([])
             }
             return
         }
@@ -644,9 +753,121 @@ function App() {
             recordsQuery,
             (snapshot) => {
                 const nextRecords: InspectionRecord[] = []
+                const nextQualityRecords: QualityInspectionRecord[] = []
+                const nextQualitySchedules: QualityScheduleRecord[] = []
 
                 snapshot.docs.forEach((snapshotDoc) => {
-                    const data = snapshotDoc.data() as Partial<InspectionRecord>
+                    const rawData = snapshotDoc.data() as Record<string, unknown>
+
+                    if (rawData.recordType === 'quality-schedule') {
+                        if (typeof rawData.date !== 'string') {
+                            return
+                        }
+                        const rawUhs = Array.isArray(rawData.uhs)
+                            ? rawData.uhs
+                                  .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+                                  .map((item) => item.trim())
+                            : []
+                        const uniqueSortedUhs = Array.from(new Set(rawUhs)).sort((a, b) =>
+                            a.localeCompare(b, undefined, { numeric: true }),
+                        )
+                        nextQualitySchedules.push({
+                            id: typeof rawData.id === 'number' ? rawData.id : Date.now(),
+                            firestoreId: snapshotDoc.id,
+                            ownerId: typeof rawData.ownerId === 'string' ? rawData.ownerId : undefined,
+                            recordType: 'quality-schedule',
+                            hotel: typeof rawData.hotel === 'string' ? rawData.hotel : 'praia',
+                            date: rawData.date,
+                            month:
+                                typeof rawData.month === 'string'
+                                    ? rawData.month
+                                    : getMonthFromDate(rawData.date),
+                            uhs: uniqueSortedUhs,
+                            createdAt: typeof rawData.createdAt === 'string' ? rawData.createdAt : undefined,
+                            updatedAt: typeof rawData.updatedAt === 'string' ? rawData.updatedAt : undefined,
+                            createdByEmail:
+                                typeof rawData.createdByEmail === 'string' ? rawData.createdByEmail : undefined,
+                            updatedByEmail:
+                                typeof rawData.updatedByEmail === 'string' ? rawData.updatedByEmail : undefined,
+                        })
+                        return
+                    }
+
+                    if (rawData.recordType === 'quality') {
+                        if (
+                            typeof rawData.id !== 'number' ||
+                            typeof rawData.uh !== 'string' ||
+                            typeof rawData.date !== 'string' ||
+                            typeof rawData.time !== 'string'
+                        ) {
+                            return
+                        }
+
+                        const rawAnswers =
+                            typeof rawData.answers === 'object' && rawData.answers !== null
+                                ? (rawData.answers as Record<string, unknown>)
+                                : {}
+                        const parsedAnswers: Record<string, QualityAnswer> = {}
+                        ALL_QUALITY_ITEMS.forEach((item) => {
+                            const val = rawAnswers[item.id]
+                            parsedAnswers[item.id] = isQualityAnswer(val) ? val : 'NA'
+                        })
+
+                        const rawNcs = Array.isArray(rawData.nonConformities)
+                            ? rawData.nonConformities
+                            : []
+                        const parsedNcs: QualityNonConformity[] = rawNcs
+                            .filter((nc): nc is Record<string, unknown> => typeof nc === 'object' && nc !== null)
+                            .map((nc, idx) => ({
+                                id: typeof nc.id === 'string' && nc.id ? nc.id : `nc-${snapshotDoc.id}-${idx}`,
+                                itemId: typeof nc.itemId === 'string' ? nc.itemId : undefined,
+                                problem: typeof nc.problem === 'string' ? nc.problem : '',
+                                sector: isQualitySector(nc.sector) ? nc.sector : 'Governança',
+                                reinspectionStatus: isQualityReinspectionStatus(nc.reinspectionStatus)
+                                    ? nc.reinspectionStatus
+                                    : 'Pendente',
+                                reinspectedAt: typeof nc.reinspectedAt === 'string' ? nc.reinspectedAt : undefined,
+                                reinspectedByEmail:
+                                    typeof nc.reinspectedByEmail === 'string' ? nc.reinspectedByEmail : undefined,
+                            }))
+                            .filter((nc) => nc.problem.trim().length > 0)
+
+                        const evaluation = evaluateQualityAnswers(parsedAnswers, parsedNcs)
+
+                        nextQualityRecords.push({
+                            id: rawData.id,
+                            firestoreId: snapshotDoc.id,
+                            ownerId: typeof rawData.ownerId === 'string' ? rawData.ownerId : undefined,
+                            recordType: 'quality',
+                            createdAt: typeof rawData.createdAt === 'string' ? rawData.createdAt : undefined,
+                            updatedAt: typeof rawData.updatedAt === 'string' ? rawData.updatedAt : undefined,
+                            createdByEmail:
+                                typeof rawData.createdByEmail === 'string' ? rawData.createdByEmail : undefined,
+                            updatedByEmail:
+                                typeof rawData.updatedByEmail === 'string' ? rawData.updatedByEmail : undefined,
+                            hotel: typeof rawData.hotel === 'string' ? rawData.hotel : 'praia',
+                            uh: rawData.uh,
+                            inspector: typeof rawData.inspector === 'string' ? rawData.inspector : '',
+                            housekeeper: typeof rawData.housekeeper === 'string' ? rawData.housekeeper : '',
+                            date: rawData.date,
+                            month:
+                                typeof rawData.month === 'string'
+                                    ? rawData.month
+                                    : getMonthFromDate(rawData.date),
+                            time: rawData.time,
+                            answers: parsedAnswers,
+                            nonConformities: parsedNcs,
+                            status: evaluation.status,
+                            conformityPercent:
+                                typeof rawData.conformityPercent === 'number'
+                                    ? rawData.conformityPercent
+                                    : evaluation.conformityPercent,
+                            note: typeof rawData.note === 'string' ? rawData.note : '',
+                        })
+                        return
+                    }
+
+                    const data = rawData as Partial<InspectionRecord>
 
                     if (
                         typeof data.id !== 'number' ||
@@ -682,9 +903,15 @@ function App() {
                 })
 
                 nextRecords.sort((a, b) => b.id - a.id)
+                nextQualityRecords.sort((a, b) => b.id - a.id)
+                nextQualitySchedules.sort((a, b) => a.date.localeCompare(b.date))
 
                 setRecords(nextRecords)
+                setQualityRecords(nextQualityRecords)
+                setQualitySchedules(nextQualitySchedules)
                 localStorage.setItem(STORAGE_KEY, JSON.stringify(nextRecords))
+                localStorage.setItem(QUALITY_STORAGE_KEY, JSON.stringify(nextQualityRecords))
+                localStorage.setItem(QUALITY_SCHEDULE_STORAGE_KEY, JSON.stringify(nextQualitySchedules))
                 setIsRecordsLoading(false)
             },
             (error) => {
@@ -1045,6 +1272,200 @@ function App() {
         }
     }
 
+    const handleCreateQualityRecord = async (
+        payload: Omit<
+            QualityInspectionRecord,
+            'id' | 'firestoreId' | 'ownerId' | 'recordType' | 'createdAt' | 'updatedAt' | 'createdByEmail' | 'updatedByEmail'
+        >,
+    ) => {
+        if (!db) {
+            pushNotification('Firebase não configurado para este ambiente.', 'aviso')
+            return false
+        }
+
+        if (!currentUser) {
+            pushNotification('Faça login novamente para registrar inspeções da qualidade.', 'aviso')
+            return false
+        }
+
+        setIsSavingQualityNew(true)
+        const nowIso = new Date().toISOString()
+
+        const newRecord: QualityInspectionRecord = {
+            ...payload,
+            id: Date.now(),
+            ownerId: currentUser.uid,
+            recordType: 'quality',
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            createdByEmail: currentUser.email ?? '',
+            updatedByEmail: currentUser.email ?? '',
+        }
+
+        try {
+            await addDoc(collection(db, 'inspections'), newRecord)
+            pushNotification(`Checklist da UH ${payload.uh} salvo com sucesso.`, 'sucesso')
+            return true
+        } catch (error) {
+            pushNotification(
+                getFirebaseErrorMessage(error, 'Falha ao salvar inspeção da qualidade no Firebase.'),
+                'aviso',
+            )
+            return false
+        } finally {
+            setIsSavingQualityNew(false)
+        }
+    }
+
+    const handleUpdateQualityRecord = async (
+        record: QualityInspectionRecord,
+        updates: {
+            uh: string
+            inspector: string
+            date: string
+            month: string
+            time: string
+            answers: Record<string, QualityAnswer>
+            nonConformities: QualityNonConformity[]
+            status: QualityOverallStatus
+            conformityPercent: number
+            note: string
+        },
+    ) => {
+        if (!db || !record.firestoreId) {
+            pushNotification('Registro da qualidade sem referência para atualização.', 'aviso')
+            return false
+        }
+
+        setIsSavingQualityEdit(true)
+        try {
+            await updateDoc(doc(db, 'inspections', record.firestoreId), {
+                ...updates,
+                updatedAt: new Date().toISOString(),
+                updatedByEmail: currentUser?.email ?? '',
+            })
+            pushNotification(`Inspeção da qualidade da UH ${updates.uh} atualizada.`, 'sucesso')
+            return true
+        } catch (error) {
+            pushNotification(
+                getFirebaseErrorMessage(error, 'Não foi possível atualizar a inspeção da qualidade.'),
+                'aviso',
+            )
+            return false
+        } finally {
+            setIsSavingQualityEdit(false)
+        }
+    }
+
+    const handleToggleQualityNcStatus = async (
+        record: QualityInspectionRecord,
+        nonConformityId: string,
+        nextStatus: QualityReinspectionStatus,
+    ) => {
+        if (!db || !record.firestoreId) {
+            pushNotification('Registro da qualidade sem referência para atualização.', 'aviso')
+            return
+        }
+
+        const nowIso = new Date().toISOString()
+        const updatedNcs = record.nonConformities.map((nc) => {
+            if (nc.id !== nonConformityId) return nc
+            return {
+                ...nc,
+                reinspectionStatus: nextStatus,
+                reinspectedAt: nextStatus === 'OK' ? nowIso : '',
+                reinspectedByEmail: nextStatus === 'OK' ? currentUser?.email ?? '' : '',
+            }
+        })
+
+        try {
+            await updateDoc(doc(db, 'inspections', record.firestoreId), {
+                nonConformities: updatedNcs,
+                updatedAt: nowIso,
+                updatedByEmail: currentUser?.email ?? '',
+            })
+            pushNotification(
+                nextStatus === 'OK'
+                    ? `Reinspeção da UH ${record.uh} marcada como OK.`
+                    : `Reinspeção da UH ${record.uh} reaberta como Pendente.`,
+                'sucesso',
+            )
+        } catch (error) {
+            pushNotification(
+                getFirebaseErrorMessage(error, 'Não foi possível atualizar o status da reinspeção.'),
+                'aviso',
+            )
+        }
+    }
+
+    const handleSaveQualitySchedule = async (targetDate: string, uhs: string[]) => {
+        if (!db) {
+            pushNotification('Firebase não configurado para este ambiente.', 'aviso')
+            return false
+        }
+
+        if (!currentUser || !selectedHotel) {
+            pushNotification('Selecione uma unidade e faça login para salvar a programação.', 'aviso')
+            return false
+        }
+
+        const cleanedUhs = Array.from(
+            new Set(uhs.map((item) => item.trim().replace(/^uh\s*/i, '').trim()).filter(Boolean)),
+        ).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+
+        const existing = filteredQualitySchedules.find((s) => s.date === targetDate)
+        const nowIso = new Date().toISOString()
+
+        setIsSavingQualitySchedule(true)
+        try {
+            if (cleanedUhs.length === 0) {
+                if (existing?.firestoreId) {
+                    await deleteDoc(doc(db, 'inspections', existing.firestoreId))
+                }
+                pushNotification(`Programação de ${formatDateBR(targetDate)} removida.`, 'info')
+                return true
+            }
+
+            if (existing?.firestoreId) {
+                await updateDoc(doc(db, 'inspections', existing.firestoreId), {
+                    uhs: cleanedUhs,
+                    month: getMonthFromDate(targetDate),
+                    updatedAt: nowIso,
+                    updatedByEmail: currentUser.email ?? '',
+                })
+            } else {
+                const newSchedule: QualityScheduleRecord = {
+                    id: Date.now(),
+                    ownerId: currentUser.uid,
+                    recordType: 'quality-schedule',
+                    hotel: selectedHotel,
+                    date: targetDate,
+                    month: getMonthFromDate(targetDate),
+                    uhs: cleanedUhs,
+                    createdAt: nowIso,
+                    updatedAt: nowIso,
+                    createdByEmail: currentUser.email ?? '',
+                    updatedByEmail: currentUser.email ?? '',
+                }
+                await addDoc(collection(db, 'inspections'), newSchedule)
+            }
+
+            pushNotification(
+                `Programação de ${formatDateBR(targetDate)} salva (${cleanedUhs.length} UH${cleanedUhs.length === 1 ? '' : 's'}).`,
+                'sucesso',
+            )
+            return true
+        } catch (error) {
+            pushNotification(
+                getFirebaseErrorMessage(error, 'Não foi possível salvar a programação no Firebase.'),
+                'aviso',
+            )
+            return false
+        } finally {
+            setIsSavingQualitySchedule(false)
+        }
+    }
+
     const showPendingReworks = () => {
         const nowValues = getNowValues()
         setViewStartDate(`${nowValues.month}-01`)
@@ -1314,19 +1735,69 @@ function App() {
     }, [viewStartDate, viewEndDate])
 
     const navigateToOverview = () => {
+        setActiveModule('governance')
         setWorkspaceView('overview')
         setIsSidebarOpen(false)
     }
 
     const navigateToInspectionReport = () => {
+        setActiveModule('governance')
         setWorkspaceView('inspections')
         setInspectionSection('report')
         setIsSidebarOpen(false)
     }
 
     const navigateToInspectionRegister = () => {
+        setActiveModule('governance')
         setWorkspaceView('inspections')
         setInspectionSection('register')
+        setIsSidebarOpen(false)
+    }
+
+    const navigateToQualityOverview = () => {
+        setActiveModule('quality')
+        setQualityView('overview')
+        setIsSidebarOpen(false)
+    }
+
+    const navigateToQualityReport = (pendingOnly = false) => {
+        const nowValues = getNowValues()
+        setActiveModule('quality')
+        setQualityView('report')
+        setQualityFilterRequest({
+            token: Date.now(),
+            filter: pendingOnly
+                ? {
+                      startDate: `${nowValues.month}-01`,
+                      endDate: nowValues.date,
+                      status: 'Não Conforme',
+                      reinspection: 'Pendentes',
+                      sector: 'Todos',
+                      search: '',
+                      active: true,
+                  }
+                : {
+                      startDate: `${nowValues.month}-01`,
+                      endDate: nowValues.date,
+                      status: 'Todos',
+                      reinspection: 'Todos',
+                      sector: 'Todos',
+                      search: '',
+                      active: false,
+                  },
+        })
+        setIsSidebarOpen(false)
+    }
+
+    const navigateToQualityCalendar = () => {
+        setActiveModule('quality')
+        setQualityView('calendar')
+        setIsSidebarOpen(false)
+    }
+
+    const navigateToQualityRegister = () => {
+        setActiveModule('quality')
+        setQualityView('register')
         setIsSidebarOpen(false)
     }
 
@@ -1334,6 +1805,7 @@ function App() {
         const nowValues = getNowValues()
         const monthStartDate = `${nowValues.month}-01`
 
+        setActiveModule('governance')
         setWorkspaceView('inspections')
         setInspectionSection('report')
         setViewStartDate(monthStartDate)
@@ -1350,6 +1822,7 @@ function App() {
     const navigateToPriorityUh = (uhCode: string) => {
         const nowValues = getNowValues()
 
+        setActiveModule('governance')
         setWorkspaceView('inspections')
         setInspectionSection('report')
         setViewStartDate(`${nowValues.month}-01`)
@@ -1472,17 +1945,15 @@ function App() {
 
     if (isLoginTransition) {
         return (
-            <div className="app-shell">
-                <div className="login-transition" aria-live="polite">
-                    <div className="login-transition-content">
-                        <div className="login-transition-rings" aria-hidden="true">
-                            <span className="ring ring-one" />
-                            <span className="ring ring-two" />
-                            <span className="ring ring-three" />
-                        </div>
-                        <h2>Preparando seu ambiente</h2>
-                        <p>Validando credenciais e carregando painel de governança...</p>
+            <div className="login-transition" aria-live="polite">
+                <div className="login-transition-content">
+                    <div className="login-transition-rings" aria-hidden="true">
+                        <span className="ring ring-one" />
+                        <span className="ring ring-two" />
+                        <span className="ring ring-three" />
                     </div>
+                    <h2>Preparando seu ambiente</h2>
+                    <p>Validando credenciais e carregando painel de governança...</p>
                 </div>
             </div>
         )
@@ -1490,13 +1961,11 @@ function App() {
 
     if (isPageLoading || isAuthLoading || (isLoggedIn && isRecordsLoading)) {
         return (
-            <div className="app-shell">
-                <div className="loading-panel" aria-live="polite">
-                    <div className="loading-content">
-                        <div className="loading-spinner-large" />
-                        <h2>InspeGov</h2>
-                        <p>{isPageLoading || isAuthLoading ? 'Validando acesso seguro...' : 'Carregando seus registros...'}</p>
-                    </div>
+            <div className="loading-panel" aria-live="polite">
+                <div className="loading-content">
+                    <div className="loading-spinner-large" />
+                    <h2>InspeGov</h2>
+                    <p>{isPageLoading || isAuthLoading ? 'Validando acesso seguro...' : 'Carregando seus registros...'}</p>
                 </div>
             </div>
         )
@@ -1504,12 +1973,10 @@ function App() {
 
     if (!firebaseReady) {
         return (
-            <div className="app-shell">
-                <div className="loading-panel" aria-live="polite">
-                    <div className="loading-content">
-                        <h2>Configuração pendente</h2>
-                        <p>Defina as variáveis VITE_FIREBASE_* no ambiente do GitHub Pages.</p>
-                    </div>
+            <div className="loading-panel" aria-live="polite">
+                <div className="loading-content">
+                    <h2>Configuração pendente</h2>
+                    <p>Defina as variáveis VITE_FIREBASE_* no ambiente do GitHub Pages.</p>
                 </div>
             </div>
         )
@@ -1794,7 +2261,11 @@ function App() {
                         <span className="sidebar-unit-avatar">{selectedHotelInitials}</span>
                         <span className="sidebar-unit-meta">
                             <strong>{selectedHotelName}</strong>
-                            <span>{currentMonthRecords.length} inspeções no mês</span>
+                            <span>
+                                {activeModule === 'quality'
+                                    ? `${currentMonthQualityRecords.length} auditorias no mês`
+                                    : `${currentMonthRecords.length} inspeções no mês`}
+                            </span>
                         </span>
                         <svg className="sidebar-unit-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                             <polyline points="6 9 12 15 18 9" />
@@ -1802,10 +2273,10 @@ function App() {
                     </button>
 
                     <div className="sidebar-section-group">
-                        <p className="sidebar-section-title">MENU PRINCIPAL</p>
+                        <p className="sidebar-section-title">GOVERNANÇA</p>
                         <button
                             type="button"
-                            className={workspaceView === 'overview' ? 'quick-link active' : 'quick-link'}
+                            className={activeModule === 'governance' && workspaceView === 'overview' ? 'quick-link active' : 'quick-link'}
                             onClick={navigateToOverview}
                         >
                             <span className="quick-link-icon" aria-hidden="true">
@@ -1819,7 +2290,7 @@ function App() {
 
                         <button
                             type="button"
-                            className={workspaceView === 'inspections' && inspectionSection === 'report' ? 'quick-link active' : 'quick-link'}
+                            className={activeModule === 'governance' && workspaceView === 'inspections' && inspectionSection === 'report' ? 'quick-link active' : 'quick-link'}
                             onClick={navigateToInspectionReport}
                         >
                             <span className="quick-link-icon" aria-hidden="true">
@@ -1838,7 +2309,7 @@ function App() {
 
                         <button
                             type="button"
-                            className={workspaceView === 'inspections' && inspectionSection === 'register' ? 'quick-link active' : 'quick-link'}
+                            className={activeModule === 'governance' && workspaceView === 'inspections' && inspectionSection === 'register' ? 'quick-link active' : 'quick-link'}
                             onClick={navigateToInspectionRegister}
                         >
                             <span className="quick-link-icon" aria-hidden="true">
@@ -1849,6 +2320,74 @@ function App() {
                                 </svg>
                             </span>
                             <span className="quick-link-label">Registrar inspeção</span>
+                        </button>
+                    </div>
+
+                    <div className="sidebar-section-group">
+                        <p className="sidebar-section-title">QUALIDADE</p>
+                        <button
+                            type="button"
+                            className={activeModule === 'quality' && qualityView === 'overview' ? 'quick-link active' : 'quick-link'}
+                            onClick={navigateToQualityOverview}
+                        >
+                            <span className="quick-link-icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M12 2l2.9 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l7.1-1.01L12 2z" />
+                                </svg>
+                            </span>
+                            <span className="quick-link-label">Painel Qualidade</span>
+                        </button>
+
+                        <button
+                            type="button"
+                            className={activeModule === 'quality' && qualityView === 'report' ? 'quick-link active' : 'quick-link'}
+                            onClick={() => navigateToQualityReport(false)}
+                        >
+                            <span className="quick-link-icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M9 11l3 3L22 4" />
+                                    <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+                                </svg>
+                            </span>
+                            <span className="quick-link-label">Auditorias & NCs</span>
+                            {qualityPendingCount > 0 ? (
+                                <span className="nav-counter">{qualityPendingCount}</span>
+                            ) : null}
+                        </button>
+
+                        <button
+                            type="button"
+                            className={activeModule === 'quality' && qualityView === 'calendar' ? 'quick-link active' : 'quick-link'}
+                            onClick={navigateToQualityCalendar}
+                        >
+                            <span className="quick-link-icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                                    <rect x="3" y="4" width="18" height="18" rx="3" />
+                                    <line x1="16" y1="2" x2="16" y2="6" />
+                                    <line x1="8" y1="2" x2="8" y2="6" />
+                                    <line x1="3" y1="10" x2="21" y2="10" />
+                                </svg>
+                            </span>
+                            <span className="quick-link-label">Calendário</span>
+                            {todayPendingScheduleCount > 0 ? (
+                                <span className="nav-counter">{todayPendingScheduleCount}</span>
+                            ) : null}
+                        </button>
+
+                        <button
+                            type="button"
+                            className={activeModule === 'quality' && qualityView === 'register' ? 'quick-link active' : 'quick-link'}
+                            onClick={navigateToQualityRegister}
+                        >
+                            <span className="quick-link-icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                                    <rect x="4" y="4" width="16" height="16" rx="3" />
+                                    <path d="M8 9h8" />
+                                    <path d="M8 13h5" />
+                                    <path d="M8 17h3" />
+                                </svg>
+                            </span>
+                            <span className="quick-link-label">Checklist UH</span>
                         </button>
                     </div>
 
@@ -1881,7 +2420,7 @@ function App() {
                     <button
                         type="button"
                         className="sidebar-new-cta"
-                        onClick={navigateToInspectionRegister}
+                        onClick={activeModule === 'quality' ? navigateToQualityRegister : navigateToInspectionRegister}
                     >
                         <span className="sidebar-new-cta-icon" aria-hidden="true">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -1889,7 +2428,7 @@ function App() {
                                 <line x1="5" y1="12" x2="19" y2="12" />
                             </svg>
                         </span>
-                        <span>Nova Inspeção</span>
+                        <span>{activeModule === 'quality' ? 'Novo Checklist' : 'Nova Inspeção'}</span>
                     </button>
 
                     <div className="sidebar-footer-profile">
@@ -1926,20 +2465,50 @@ function App() {
                                 </span>
                             </h1>
                             <p className="braver-header-sub">
-                                Governança operacional · {currentMonthLabel}
+                                {activeModule === 'quality'
+                                    ? `Inspeção da Qualidade · ${currentMonthLabel}`
+                                    : `Governança operacional · ${currentMonthLabel}`}
                             </p>
+                            <div className="module-switcher" role="tablist" aria-label="Módulos do sistema">
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={activeModule === 'governance'}
+                                    className={activeModule === 'governance' ? 'module-switch-btn active' : 'module-switch-btn'}
+                                    onClick={() => setActiveModule('governance')}
+                                >
+                                    Governança
+                                    {monthStats.retrabalhoPendente > 0 ? (
+                                        <span className="module-switch-badge">{monthStats.retrabalhoPendente}</span>
+                                    ) : null}
+                                </button>
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={activeModule === 'quality'}
+                                    className={activeModule === 'quality' ? 'module-switch-btn active quality' : 'module-switch-btn quality'}
+                                    onClick={() => setActiveModule('quality')}
+                                >
+                                    Inspeção da Qualidade
+                                    {qualityPendingCount > 0 ? (
+                                        <span className="module-switch-badge warn">{qualityPendingCount}</span>
+                                    ) : null}
+                                </button>
+                            </div>
                         </div>
                         <div className="braver-header-actions">
                             <div className="braver-avatar-cluster" aria-label="Equipe e unidade">
                                 <span className="avatar-pill">{userInitials}</span>
-                                <span className="avatar-pill purple">{monthStats.total}</span>
+                                <span className="avatar-pill purple">
+                                    {activeModule === 'quality' ? currentMonthQualityRecords.length : monthStats.total}
+                                </span>
                             </div>
                             <button
                                 type="button"
                                 className="braver-circle-add"
-                                onClick={navigateToInspectionRegister}
-                                title="Registrar nova inspeção"
-                                aria-label="Registrar nova inspeção"
+                                onClick={activeModule === 'quality' ? navigateToQualityRegister : navigateToInspectionRegister}
+                                title={activeModule === 'quality' ? 'Novo checklist da qualidade' : 'Registrar nova inspeção'}
+                                aria-label={activeModule === 'quality' ? 'Novo checklist da qualidade' : 'Registrar nova inspeção'}
                             >
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                                     <line x1="12" y1="5" x2="12" y2="19" />
@@ -1956,47 +2525,148 @@ function App() {
                         </div>
                     </div>
 
-                    <nav className="braver-tabs" aria-label="Navegação da unidade">
-                        <button
-                            type="button"
-                            className={workspaceView === 'overview' ? 'braver-tab active' : 'braver-tab'}
-                            onClick={navigateToOverview}
-                        >
-                            Visão geral
-                        </button>
-                        <button
-                            type="button"
-                            className={workspaceView === 'inspections' && inspectionSection === 'report' && !isPendingTabActive ? 'braver-tab active' : 'braver-tab'}
-                            onClick={() => {
-                                clearViewFilters()
-                                navigateToInspectionReport()
-                            }}
-                        >
-                            Relatório
-                            <span className="braver-tab-badge">{filteredRecords.length}</span>
-                        </button>
-                        <button
-                            type="button"
-                            className={isPendingTabActive ? 'braver-tab active' : 'braver-tab'}
-                            onClick={() => goToCurrentMonthReport(true)}
-                        >
-                            Pendências
-                            {monthStats.retrabalhoPendente > 0 ? (
-                                <span className="braver-tab-badge warn">{monthStats.retrabalhoPendente}</span>
-                            ) : null}
-                        </button>
-                        <button
-                            type="button"
-                            className={workspaceView === 'inspections' && inspectionSection === 'register' ? 'braver-tab active' : 'braver-tab'}
-                            onClick={navigateToInspectionRegister}
-                        >
-                            Registrar
-                        </button>
-                    </nav>
+                    {activeModule === 'governance' ? (
+                        <nav className="braver-tabs" aria-label="Navegação da unidade">
+                            <button
+                                type="button"
+                                className={workspaceView === 'overview' ? 'braver-tab active' : 'braver-tab'}
+                                onClick={navigateToOverview}
+                            >
+                                Visão geral
+                            </button>
+                            <button
+                                type="button"
+                                className={workspaceView === 'inspections' && inspectionSection === 'report' && !isPendingTabActive ? 'braver-tab active' : 'braver-tab'}
+                                onClick={() => {
+                                    clearViewFilters()
+                                    navigateToInspectionReport()
+                                }}
+                            >
+                                Relatório
+                                <span className="braver-tab-badge">{filteredRecords.length}</span>
+                            </button>
+                            <button
+                                type="button"
+                                className={isPendingTabActive ? 'braver-tab active' : 'braver-tab'}
+                                onClick={() => goToCurrentMonthReport(true)}
+                            >
+                                Pendências
+                                {monthStats.retrabalhoPendente > 0 ? (
+                                    <span className="braver-tab-badge warn">{monthStats.retrabalhoPendente}</span>
+                                ) : null}
+                            </button>
+                            <button
+                                type="button"
+                                className={workspaceView === 'inspections' && inspectionSection === 'register' ? 'braver-tab active' : 'braver-tab'}
+                                onClick={navigateToInspectionRegister}
+                            >
+                                Registrar
+                            </button>
+                        </nav>
+                    ) : (
+                        <nav className="braver-tabs" aria-label="Navegação da qualidade">
+                            <button
+                                type="button"
+                                className={qualityView === 'overview' ? 'braver-tab active' : 'braver-tab'}
+                                onClick={navigateToQualityOverview}
+                            >
+                                Visão geral
+                            </button>
+                            <button
+                                type="button"
+                                className={
+                                    qualityView === 'report' &&
+                                    qualityFilterRequest?.filter.reinspection !== 'Pendentes'
+                                        ? 'braver-tab active'
+                                        : 'braver-tab'
+                                }
+                                onClick={() => navigateToQualityReport(false)}
+                            >
+                                Auditorias
+                                <span className="braver-tab-badge">{filteredQualityRecords.length}</span>
+                            </button>
+                            <button
+                                type="button"
+                                className={
+                                    qualityView === 'report' &&
+                                    qualityFilterRequest?.filter.reinspection === 'Pendentes'
+                                        ? 'braver-tab active'
+                                        : 'braver-tab'
+                                }
+                                onClick={() => navigateToQualityReport(true)}
+                            >
+                                Reinspeções
+                                {qualityPendingCount > 0 ? (
+                                    <span className="braver-tab-badge warn">{qualityPendingCount}</span>
+                                ) : null}
+                            </button>
+                            <button
+                                type="button"
+                                className={qualityView === 'calendar' ? 'braver-tab active' : 'braver-tab'}
+                                onClick={navigateToQualityCalendar}
+                            >
+                                Calendário
+                                {todayPendingScheduleCount > 0 ? (
+                                    <span className="braver-tab-badge">{todayPendingScheduleCount}</span>
+                                ) : null}
+                            </button>
+                            <button
+                                type="button"
+                                className={qualityView === 'register' ? 'braver-tab active' : 'braver-tab'}
+                                onClick={navigateToQualityRegister}
+                            >
+                                Novo Checklist
+                            </button>
+                        </nav>
+                    )}
                 </section>
 
-                <main className={`content-grid ${workspaceView === 'overview' ? 'view-overview' : inspectionSection === 'report' ? 'view-inspections-report' : 'view-inspections-register'}`}>
-                {workspaceView === 'overview' ? (
+                <main
+                    className={`content-grid ${
+                        activeModule === 'quality'
+                            ? qualityView === 'overview'
+                                ? 'view-overview'
+                                : qualityView === 'report'
+                                    ? 'view-inspections-report'
+                                    : qualityView === 'calendar'
+                                        ? 'view-quality-calendar'
+                                        : 'view-quality-register'
+                            : workspaceView === 'overview'
+                                ? 'view-overview'
+                                : inspectionSection === 'report'
+                                    ? 'view-inspections-report'
+                                    : 'view-inspections-register'
+                    }`}
+                >
+                {activeModule === 'quality' ? (
+                    <QualityModule
+                        view={qualityView}
+                        selectedHotel={selectedHotel}
+                        rooms={rooms}
+                        records={filteredQualityRecords}
+                        schedules={filteredQualitySchedules}
+                        currentMonthKey={currentMonthKey}
+                        isLoading={isRecordsLoading}
+                        isSavingNew={isSavingQualityNew}
+                        isSavingEdit={isSavingQualityEdit}
+                        isSavingSchedule={isSavingQualitySchedule}
+                        externalFilterRequest={qualityFilterRequest}
+                        onNavigate={setQualityView}
+                        onSaveSchedule={handleSaveQualitySchedule}
+                        onCreateRecord={handleCreateQualityRecord}
+                        onUpdateRecord={handleUpdateQualityRecord}
+                        onToggleNonConformityStatus={handleToggleQualityNcStatus}
+                        onRequestDelete={requestDeleteRecord}
+                        onNotify={pushNotification}
+                        formatDateBR={formatDateBR}
+                        formatDateTimeBR={formatDateTimeBR}
+                        getMonthFromDate={getMonthFromDate}
+                        getNowValues={getNowValues}
+                        downloadBlob={downloadBlob}
+                    />
+                ) : null}
+
+                {activeModule === 'governance' && workspaceView === 'overview' ? (
                     <>
                         <section className="stats-row" aria-label="Resumo do mês">
                             <button
@@ -2110,7 +2780,7 @@ function App() {
                     </>
                 ) : null}
 
-                {workspaceView === 'inspections' && inspectionSection === 'register' ? (
+                {activeModule === 'governance' && workspaceView === 'inspections' && inspectionSection === 'register' ? (
                 <section className="panel form-panel">
                     <div className="panel-header">
                         <span className="icon" aria-hidden="true">
@@ -2215,7 +2885,7 @@ function App() {
                 </section>
                 ) : null}
 
-                {workspaceView === 'inspections' && inspectionSection === 'report' ? (
+                {activeModule === 'governance' && workspaceView === 'inspections' && inspectionSection === 'report' ? (
                 <section className="panel report-panel">
                     <div className="panel-header">
                         <span className="icon" aria-hidden="true">
@@ -2495,27 +3165,35 @@ function App() {
                 </footer>
             </div>
 
-            {!(workspaceView === 'inspections' && inspectionSection === 'register') ? (
+            {!(
+                (activeModule === 'governance' && workspaceView === 'inspections' && inspectionSection === 'register') ||
+                (activeModule === 'quality' && qualityView === 'register')
+            ) ? (
                 <button
                     type="button"
                     className="braver-fab"
-                    onClick={navigateToInspectionRegister}
-                    aria-label="Nova inspeção"
+                    onClick={activeModule === 'quality' ? navigateToQualityRegister : navigateToInspectionRegister}
+                    aria-label={activeModule === 'quality' ? 'Novo checklist' : 'Nova inspeção'}
                 >
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
                         <rect x="3" y="3" width="18" height="18" rx="4" />
                         <line x1="12" y1="8" x2="12" y2="16" />
                         <line x1="8" y1="12" x2="16" y2="12" />
                     </svg>
-                    <span>Nova Inspeção</span>
+                    <span>{activeModule === 'quality' ? 'Novo Checklist' : 'Nova Inspeção'}</span>
                 </button>
             ) : null}
 
             <nav className="mobile-bottom-nav" aria-label="Navegação mobile">
                 <button
                     type="button"
-                    className={workspaceView === 'overview' ? 'mobile-nav-item active' : 'mobile-nav-item'}
-                    onClick={navigateToOverview}
+                    className={
+                        (activeModule === 'governance' && workspaceView === 'overview') ||
+                        (activeModule === 'quality' && qualityView === 'overview')
+                            ? 'mobile-nav-item active'
+                            : 'mobile-nav-item'
+                    }
+                    onClick={activeModule === 'quality' ? navigateToQualityOverview : navigateToOverview}
                 >
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
                         <path d="M3 10.5L12 3L21 10.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9.5Z" />
@@ -2525,8 +3203,13 @@ function App() {
                 </button>
                 <button
                     type="button"
-                    className={workspaceView === 'inspections' && inspectionSection === 'report' ? 'mobile-nav-item active' : 'mobile-nav-item'}
-                    onClick={navigateToInspectionReport}
+                    className={
+                        (activeModule === 'governance' && workspaceView === 'inspections' && inspectionSection === 'report') ||
+                        (activeModule === 'quality' && qualityView === 'report')
+                            ? 'mobile-nav-item active'
+                            : 'mobile-nav-item'
+                    }
+                    onClick={activeModule === 'quality' ? () => navigateToQualityReport(false) : navigateToInspectionReport}
                 >
                     <span className="mobile-nav-icon-wrap">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
@@ -2535,36 +3218,64 @@ function App() {
                             <line x1="8" y1="13" x2="16" y2="13" />
                             <line x1="8" y1="17" x2="13" y2="17" />
                         </svg>
-                        {monthStats.retrabalhoPendente > 0 ? (
-                            <span className="mobile-nav-badge">{monthStats.retrabalhoPendente}</span>
+                        {(activeModule === 'quality' ? qualityPendingCount : monthStats.retrabalhoPendente) > 0 ? (
+                            <span className="mobile-nav-badge">
+                                {activeModule === 'quality' ? qualityPendingCount : monthStats.retrabalhoPendente}
+                            </span>
                         ) : null}
                     </span>
-                    <span>Relatório</span>
+                    <span>{activeModule === 'quality' ? 'Auditorias' : 'Relatório'}</span>
                 </button>
                 <button
                     type="button"
-                    className={workspaceView === 'inspections' && inspectionSection === 'register' ? 'mobile-nav-item active' : 'mobile-nav-item'}
-                    onClick={navigateToInspectionRegister}
+                    className={
+                        (activeModule === 'governance' && workspaceView === 'inspections' && inspectionSection === 'register') ||
+                        (activeModule === 'quality' && qualityView === 'register')
+                            ? 'mobile-nav-item active'
+                            : 'mobile-nav-item'
+                    }
+                    onClick={activeModule === 'quality' ? navigateToQualityRegister : navigateToInspectionRegister}
                 >
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
                         <circle cx="12" cy="12" r="9" />
                         <line x1="12" y1="8" x2="12" y2="16" />
                         <line x1="8" y1="12" x2="16" y2="12" />
                     </svg>
-                    <span>Registrar</span>
+                    <span>{activeModule === 'quality' ? 'Checklist' : 'Registrar'}</span>
                 </button>
-                <button
-                    type="button"
-                    className="mobile-nav-item"
-                    onClick={() => setSelectedHotel(null)}
-                >
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="M3 21h18" />
-                        <path d="M5 21V7l7-4 7 4v14" />
-                        <path d="M9 21v-6h6v6" />
-                    </svg>
-                    <span>Unidades</span>
-                </button>
+                {activeModule === 'quality' ? (
+                    <button
+                        type="button"
+                        className={qualityView === 'calendar' ? 'mobile-nav-item active' : 'mobile-nav-item'}
+                        onClick={navigateToQualityCalendar}
+                    >
+                        <span className="mobile-nav-icon-wrap">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                                <rect x="3" y="4" width="18" height="18" rx="3" />
+                                <line x1="16" y1="2" x2="16" y2="6" />
+                                <line x1="8" y1="2" x2="8" y2="6" />
+                                <line x1="3" y1="10" x2="21" y2="10" />
+                            </svg>
+                            {todayPendingScheduleCount > 0 ? (
+                                <span className="mobile-nav-badge">{todayPendingScheduleCount}</span>
+                            ) : null}
+                        </span>
+                        <span>Calendário</span>
+                    </button>
+                ) : (
+                    <button
+                        type="button"
+                        className="mobile-nav-item"
+                        onClick={() => setSelectedHotel(null)}
+                    >
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M3 21h18" />
+                            <path d="M5 21V7l7-4 7 4v14" />
+                            <path d="M9 21v-6h6v6" />
+                        </svg>
+                        <span>Unidades</span>
+                    </button>
+                )}
             </nav>
 
             {editModalOpen ? (
