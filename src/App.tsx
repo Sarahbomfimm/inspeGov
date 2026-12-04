@@ -2340,7 +2340,14 @@ function App() {
 
                         <button
                             type="button"
-                            className={activeModule === 'quality' && qualityView === 'report' ? 'quick-link active' : 'quick-link'}
+                            className={
+                                activeModule === 'quality' &&
+                                (qualityView === 'report' ||
+                                    qualityView === 'checklist-detail' ||
+                                    qualityView === 'nc-detail')
+                                    ? 'quick-link active'
+                                    : 'quick-link'
+                            }
                             onClick={() => navigateToQualityReport(false)}
                         >
                             <span className="quick-link-icon" aria-hidden="true">
@@ -2575,7 +2582,9 @@ function App() {
                             <button
                                 type="button"
                                 className={
-                                    qualityView === 'report' &&
+                                    (qualityView === 'report' ||
+                                        qualityView === 'checklist-detail' ||
+                                        qualityView === 'nc-detail') &&
                                     qualityFilterRequest?.filter.reinspection !== 'Pendentes'
                                         ? 'braver-tab active'
                                         : 'braver-tab'
@@ -2588,7 +2597,9 @@ function App() {
                             <button
                                 type="button"
                                 className={
-                                    qualityView === 'report' &&
+                                    (qualityView === 'report' ||
+                                        qualityView === 'checklist-detail' ||
+                                        qualityView === 'nc-detail') &&
                                     qualityFilterRequest?.filter.reinspection === 'Pendentes'
                                         ? 'braver-tab active'
                                         : 'braver-tab'
@@ -2628,9 +2639,11 @@ function App() {
                                 ? 'view-overview'
                                 : qualityView === 'report'
                                     ? 'view-inspections-report'
-                                    : qualityView === 'calendar'
-                                        ? 'view-quality-calendar'
-                                        : 'view-quality-register'
+                                    : qualityView === 'checklist-detail' || qualityView === 'nc-detail'
+                                        ? 'view-quality-detail'
+                                        : qualityView === 'calendar'
+                                            ? 'view-quality-calendar'
+                                            : 'view-quality-register'
                             : workspaceView === 'overview'
                                 ? 'view-overview'
                                 : inspectionSection === 'report'
@@ -3167,7 +3180,10 @@ function App() {
 
             {!(
                 (activeModule === 'governance' && workspaceView === 'inspections' && inspectionSection === 'register') ||
-                (activeModule === 'quality' && qualityView === 'register')
+                (activeModule === 'quality' &&
+                    (qualityView === 'register' ||
+                        qualityView === 'checklist-detail' ||
+                        qualityView === 'nc-detail'))
             ) ? (
                 <button
                     type="button"
@@ -3205,7 +3221,10 @@ function App() {
                     type="button"
                     className={
                         (activeModule === 'governance' && workspaceView === 'inspections' && inspectionSection === 'report') ||
-                        (activeModule === 'quality' && qualityView === 'report')
+                        (activeModule === 'quality' &&
+                            (qualityView === 'report' ||
+                                qualityView === 'checklist-detail' ||
+                                qualityView === 'nc-detail'))
                             ? 'mobile-nav-item active'
                             : 'mobile-nav-item'
                     }

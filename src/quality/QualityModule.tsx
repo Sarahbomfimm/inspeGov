@@ -20,7 +20,13 @@ import {
 } from './qualityChecklist'
 import { QualityCalendar } from './QualityCalendar'
 
-export type QualityView = 'overview' | 'report' | 'calendar' | 'register'
+export type QualityView =
+    | 'overview'
+    | 'report'
+    | 'calendar'
+    | 'register'
+    | 'checklist-detail'
+    | 'nc-detail'
 type QualityStatusFilter = 'Todos' | QualityOverallStatus
 type QualityReinspectionFilter = 'Todos' | 'Pendentes' | 'OK'
 type QualityPreset = 'today' | 'week' | 'month' | null
@@ -387,7 +393,7 @@ export function QualityModule({
     const [filterSearch, setFilterSearch] = useState('')
     const [isFilterActive, setIsFilterActive] = useState(false)
     const [activePreset, setActivePreset] = useState<QualityPreset>(null)
-    const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({})
+    const [detailRecordKey, setDetailRecordKey] = useState<string | null>(null)
 
     // ── Edit modal state ──
     const [editingRecord, setEditingRecord] = useState<QualityInspectionRecord | null>(null)
@@ -918,8 +924,24 @@ export function QualityModule({
         onNavigate('report')
     }
 
-    const toggleExpandCard = (key: string) => {
-        setExpandedCards((prev) => ({ ...prev, [key]: !prev[key] }))
+    const activeDetailRecord = useMemo(() => {
+        if (!detailRecordKey) return null
+        return records.find((record) => (record.firestoreId ?? String(record.id)) === detailRecordKey) ?? null
+    }, [records, detailRecordKey])
+
+    useEffect(() => {
+        if ((view === 'checklist-detail' || view === 'nc-detail') && !activeDetailRecord) {
+            onNavigate('report')
+        }
+    }, [view, activeDetailRecord, onNavigate])
+
+    const openRecordDetailPage = (
+        record: QualityInspectionRecord,
+        targetView: 'checklist-detail' | 'nc-detail',
+    ) => {
+        setDetailRecordKey(record.firestoreId ?? String(record.id))
+        onNavigate(targetView)
+        window.scrollTo({ top: 0, behavior: 'smooth' })
     }
 
     // ── Exports (CSV & Excel with 2 sheets) ──
@@ -1721,7 +1743,8 @@ export function QualityModule({
                         ) : (
                             viewedRecords.map((record) => {
                                 const cardKey = record.firestoreId ?? String(record.id)
-                                const isExpanded = Boolean(expandedCards[cardKey])
+                                const counts = evaluateQualityAnswers(record.answers, record.nonConformities)
+                                const ncCount = record.nonConformities.length
                                 const pendingCount = getPendingReinspectionsCount(record)
                                 const isPending = isQualityReinspectionPending(record)
                                 const isCompleted = isQualityReinspectionCompleted(record)
@@ -1760,178 +1783,114 @@ export function QualityModule({
                                                         }
                                                     >
                                                         {isPending
-                                                            ? `Reinsp. Pendente (${Math.max(1, pendingCount)})`
-                                                            : 'Reinspeção OK'}
+                                                            ? `Pend. (${Math.max(1, pendingCount)})`
+                                                            : 'Reinsp. OK'}
                                                     </span>
                                                 ) : null}
                                             </div>
                                         </div>
 
                                         <div className="quality-record-meta">
-                                            <p>
+                                            <p className="quality-meta-line" title={record.inspector || 'Não informado'}>
                                                 <b>Inspetor(a):</b> {record.inspector || 'Não informado'}
                                             </p>
-                                            {record.housekeeper ? (
-                                                <p>
-                                                    <b>Camareira:</b> {record.housekeeper}
-                                                </p>
-                                            ) : null}
-                                            <p>
+                                            <p className="quality-meta-line">
                                                 <b>Data / Hora:</b> {formatDateBR(record.date)} às {record.time}
                                             </p>
-                                            {record.note ? (
-                                                <p>
-                                                    <b>Observação:</b> {record.note}
-                                                </p>
-                                            ) : null}
+                                            <p className="quality-meta-line">
+                                                <b>Checklist:</b>{' '}
+                                                <span className="quality-meta-counts">
+                                                    {counts.conformeCount} C · {counts.nonConformeCount} NC · {counts.naCount} NA
+                                                </span>
+                                            </p>
+                                            <p
+                                                className="quality-meta-line quality-meta-note"
+                                                title={record.note || 'Sem observação'}
+                                            >
+                                                <b>Observação:</b> {record.note || 'Sem observação'}
+                                            </p>
                                         </div>
 
-                                        {/* Compact category pills */}
-                                        <div className="quality-mini-categories">
-                                            {QUALITY_CHECKLIST_CATEGORIES.map((category) => {
-                                                const catNc = category.items.filter(
-                                                    (it) => record.answers[it.id] === 'NC',
-                                                ).length
-                                                const catC = category.items.filter(
-                                                    (it) => record.answers[it.id] === 'C',
-                                                ).length
-                                                return (
-                                                    <span
-                                                        key={category.id}
-                                                        className={`quality-mini-cat ${catNc > 0 ? 'has-nc' : ''}`}
-                                                    >
-                                                        {category.number}. {category.shortTitle}:{' '}
-                                                        <strong>
-                                                            {catNc > 0 ? `${catNc} NC` : `${catC} C`}
-                                                        </strong>
-                                                    </span>
-                                                )
-                                            })}
-                                        </div>
-
-                                        {/* Non-Conformities table inside card */}
-                                        {record.nonConformities.length > 0 ? (
-                                            <div className="quality-card-nc-block">
-                                                <div className="quality-card-nc-title">
-                                                    Registro de NÃO Conformidades
-                                                </div>
-                                                <div className="quality-card-nc-list">
-                                                    {record.nonConformities.map((nc) => (
-                                                        <div
-                                                            key={nc.id}
-                                                            className={`quality-card-nc-item ${
-                                                                nc.reinspectionStatus === 'OK' ? 'is-ok' : 'is-pending'
-                                                            }`}
+                                        <div className="quality-card-footer">
+                                            <div className="quality-card-detail-actions">
+                                                <button
+                                                    type="button"
+                                                    className="quality-detail-nav-btn"
+                                                    onClick={() => openRecordDetailPage(record, 'checklist-detail')}
+                                                >
+                                                    <span className="quality-detail-nav-left">
+                                                        <svg
+                                                            viewBox="0 0 24 24"
+                                                            fill="none"
+                                                            stroke="currentColor"
+                                                            strokeWidth="1.9"
+                                                            strokeLinecap="round"
+                                                            strokeLinejoin="round"
+                                                            aria-hidden="true"
                                                         >
-                                                            <div className="quality-card-nc-info">
-                                                                <strong className="quality-card-nc-problem">
-                                                                    {nc.problem}
-                                                                </strong>
-                                                                <div className="quality-card-nc-flow">
-                                                                    <span className="quality-sector-pill">
-                                                                        Setor: {nc.sector}
-                                                                    </span>
-                                                                    <span className="quality-arrow" aria-hidden="true">
-                                                                        →
-                                                                    </span>
-                                                                    <span
-                                                                        className={`rework-state-badge ${
-                                                                            nc.reinspectionStatus === 'OK'
-                                                                                ? 'done'
-                                                                                : 'pending'
-                                                                        }`}
-                                                                    >
-                                                                        Reinspeção: {nc.reinspectionStatus}
-                                                                    </span>
-                                                                </div>
-                                                                {nc.reinspectionStatus === 'OK' && nc.reinspectedAt ? (
-                                                                    <small className="quality-nc-audit">
-                                                                        OK em {formatDateTimeBR(nc.reinspectedAt)}
-                                                                        {nc.reinspectedByEmail
-                                                                            ? ` · ${nc.reinspectedByEmail}`
-                                                                            : ''}
-                                                                    </small>
-                                                                ) : null}
-                                                            </div>
-                                                            <button
-                                                                type="button"
-                                                                className={`card-btn ${
-                                                                    nc.reinspectionStatus === 'Pendente'
-                                                                        ? 'highlight'
-                                                                        : ''
-                                                                }`}
-                                                                onClick={() =>
-                                                                    onToggleNonConformityStatus(
-                                                                        record,
-                                                                        nc.id,
-                                                                        nc.reinspectionStatus === 'Pendente'
-                                                                            ? 'OK'
-                                                                            : 'Pendente',
-                                                                    )
-                                                                }
-                                                                disabled={!record.firestoreId}
-                                                            >
-                                                                {nc.reinspectionStatus === 'Pendente'
-                                                                    ? 'Marcar OK'
-                                                                    : 'Reabrir'}
-                                                            </button>
-                                                        </div>
-                                                    ))}
-                                                </div>
+                                                            <path d="M9 11l3 3L22 4" />
+                                                            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+                                                        </svg>
+                                                        <span>Ver checklist completo</span>
+                                                    </span>
+                                                    <span className="quality-detail-nav-right">
+                                                        <span className="quality-detail-nav-meta">
+                                                            {counts.totalItems} itens
+                                                        </span>
+                                                        <span aria-hidden="true">→</span>
+                                                    </span>
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className={`quality-detail-nav-btn ${
+                                                        isPending
+                                                            ? 'has-pending'
+                                                            : ncCount > 0
+                                                                ? 'has-nc'
+                                                                : ''
+                                                    }`}
+                                                    onClick={() => openRecordDetailPage(record, 'nc-detail')}
+                                                >
+                                                    <span className="quality-detail-nav-left">
+                                                        <svg
+                                                            viewBox="0 0 24 24"
+                                                            fill="none"
+                                                            stroke="currentColor"
+                                                            strokeWidth="1.9"
+                                                            strokeLinecap="round"
+                                                            strokeLinejoin="round"
+                                                            aria-hidden="true"
+                                                        >
+                                                            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+                                                            <line x1="12" y1="9" x2="12" y2="13" />
+                                                            <line x1="12" y1="17" x2="12.01" y2="17" />
+                                                        </svg>
+                                                        <span>Não conformidades</span>
+                                                    </span>
+                                                    <span className="quality-detail-nav-right">
+                                                        <span className="quality-detail-nav-count">{ncCount}</span>
+                                                        <span aria-hidden="true">→</span>
+                                                    </span>
+                                                </button>
                                             </div>
-                                        ) : null}
 
-                                        {/* Expandable full 12-item checklist */}
-                                        <button
-                                            type="button"
-                                            className="quality-expand-btn"
-                                            onClick={() => toggleExpandCard(cardKey)}
-                                            aria-expanded={isExpanded}
-                                        >
-                                            {isExpanded
-                                                ? 'Ocultar checklist completo ▲'
-                                                : 'Ver checklist completo (12 itens) ▼'}
-                                        </button>
-
-                                        {isExpanded ? (
-                                            <div className="quality-expanded-checklist">
-                                                {QUALITY_CHECKLIST_CATEGORIES.map((category) => (
-                                                    <div key={category.id} className="quality-expanded-group">
-                                                        <h4>{category.title}</h4>
-                                                        {category.items.map((item) => {
-                                                            const ans = record.answers[item.id] ?? 'NA'
-                                                            return (
-                                                                <div key={item.id} className="quality-expanded-row">
-                                                                    <span>{item.label}</span>
-                                                                    <span
-                                                                        className={`quality-ans-badge ans-${ans.toLowerCase()}`}
-                                                                    >
-                                                                        {ans}
-                                                                    </span>
-                                                                </div>
-                                                            )
-                                                        })}
-                                                    </div>
-                                                ))}
+                                            <div className="card-actions">
+                                                <button
+                                                    type="button"
+                                                    className="card-btn"
+                                                    onClick={() => openEditModal(record)}
+                                                >
+                                                    Editar
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className="card-btn danger"
+                                                    onClick={() => onRequestDelete(record.firestoreId)}
+                                                    disabled={!record.firestoreId}
+                                                >
+                                                    Excluir
+                                                </button>
                                             </div>
-                                        ) : null}
-
-                                        <div className="card-actions">
-                                            <button
-                                                type="button"
-                                                className="card-btn"
-                                                onClick={() => openEditModal(record)}
-                                            >
-                                                Editar
-                                            </button>
-                                            <button
-                                                type="button"
-                                                className="card-btn danger"
-                                                onClick={() => onRequestDelete(record.firestoreId)}
-                                                disabled={!record.firestoreId}
-                                            >
-                                                Excluir
-                                            </button>
                                         </div>
                                     </article>
                                 )
@@ -1940,6 +1899,419 @@ export function QualityModule({
                     </div>
                 </section>
             ) : null}
+
+            {/* ══════════════════════════════════════════════════
+                CHECKLIST DETAIL PAGE (DEDICATED VIEW)
+               ══════════════════════════════════════════════════ */}
+            {view === 'checklist-detail' && activeDetailRecord ? (() => {
+                const detailCounts = evaluateQualityAnswers(
+                    activeDetailRecord.answers,
+                    activeDetailRecord.nonConformities,
+                )
+                const detailPendingCount = getPendingReinspectionsCount(activeDetailRecord)
+                const detailIsPending = isQualityReinspectionPending(activeDetailRecord)
+                const detailNcCount = activeDetailRecord.nonConformities.length
+
+                return (
+                    <section className="panel quality-detail-panel" aria-label="Checklist completo da inspeção">
+                        <div className="quality-detail-topbar">
+                            <button
+                                type="button"
+                                className="ghost-btn quality-back-btn"
+                                onClick={() => onNavigate('report')}
+                            >
+                                <svg
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    strokeWidth="2"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    aria-hidden="true"
+                                >
+                                    <polyline points="15 18 9 12 15 6" />
+                                </svg>
+                                <span>Voltar para Auditorias</span>
+                            </button>
+
+                            <div className="quality-detail-topbar-actions">
+                                <button
+                                    type="button"
+                                    className={`ghost-btn quality-switch-page-btn ${
+                                        detailIsPending ? 'has-pending' : detailNcCount > 0 ? 'has-nc' : ''
+                                    }`}
+                                    onClick={() => {
+                                        onNavigate('nc-detail')
+                                        window.scrollTo({ top: 0, behavior: 'smooth' })
+                                    }}
+                                >
+                                    <span>Ver Não Conformidades</span>
+                                    <span className="quality-detail-nav-count">{detailNcCount}</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    className="ghost-btn"
+                                    onClick={() => openEditModal(activeDetailRecord)}
+                                >
+                                    Editar
+                                </button>
+                            </div>
+                        </div>
+
+                        <div className="panel-header quality-detail-header">
+                            <div className="quality-form-header-left">
+                                <span className="icon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                                        <path d="M9 11l3 3L22 4" />
+                                        <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+                                    </svg>
+                                </span>
+                                <div>
+                                    <h2>Checklist Completo · UH {activeDetailRecord.uh}</h2>
+                                    <p className="quality-criteria-legend">
+                                        Auditoria realizada em {formatDateBR(activeDetailRecord.date)} às{' '}
+                                        {activeDetailRecord.time} · {detailCounts.totalItems} itens avaliados
+                                    </p>
+                                </div>
+                            </div>
+                            <div className="record-top-badges">
+                                <span className="quality-score-badge">
+                                    {activeDetailRecord.conformityPercent}%
+                                </span>
+                                <span
+                                    className={
+                                        activeDetailRecord.status === 'Conforme'
+                                            ? 'status-conforme'
+                                            : 'status-retrabalho'
+                                    }
+                                >
+                                    {activeDetailRecord.status}
+                                </span>
+                                {activeDetailRecord.status === 'Não Conforme' ? (
+                                    <span
+                                        className={
+                                            detailIsPending
+                                                ? 'rework-state-badge pending'
+                                                : 'rework-state-badge done'
+                                        }
+                                    >
+                                        {detailIsPending
+                                            ? `Reinsp. Pendente (${Math.max(1, detailPendingCount)})`
+                                            : 'Reinspeção OK'}
+                                    </span>
+                                ) : null}
+                            </div>
+                        </div>
+
+                        <div className="quality-detail-summary">
+                            <div className="quality-detail-info-grid">
+                                <div className="quality-detail-info-item">
+                                    <span>Inspetor(a)</span>
+                                    <strong>{activeDetailRecord.inspector || 'Não informado'}</strong>
+                                </div>
+                                {activeDetailRecord.housekeeper ? (
+                                    <div className="quality-detail-info-item">
+                                        <span>Camareira</span>
+                                        <strong>{activeDetailRecord.housekeeper}</strong>
+                                    </div>
+                                ) : null}
+                                <div className="quality-detail-info-item">
+                                    <span>Data e Hora</span>
+                                    <strong>
+                                        {formatDateBR(activeDetailRecord.date)} às {activeDetailRecord.time}
+                                    </strong>
+                                </div>
+                                <div className="quality-detail-info-item">
+                                    <span>Observação</span>
+                                    <strong>{activeDetailRecord.note || 'Sem observação'}</strong>
+                                </div>
+                            </div>
+
+                            <div className="quality-live-metrics">
+                                <span className="q-pill q-c">C: {detailCounts.conformeCount}</span>
+                                <span className="q-pill q-nc">NC: {detailCounts.nonConformeCount}</span>
+                                <span className="q-pill q-na">NA: {detailCounts.naCount}</span>
+                                <span className="q-pill q-score">
+                                    Conformidade: {activeDetailRecord.conformityPercent}%
+                                </span>
+                            </div>
+                        </div>
+
+                        <div className="quality-detail-categories">
+                            {QUALITY_CHECKLIST_CATEGORIES.map((category) => {
+                                const catNc = category.items.filter(
+                                    (it) => activeDetailRecord.answers[it.id] === 'NC',
+                                ).length
+                                const catC = category.items.filter(
+                                    (it) => activeDetailRecord.answers[it.id] === 'C',
+                                ).length
+
+                                return (
+                                    <div key={category.id} className="quality-category-card quality-detail-category-card">
+                                        <div className="quality-category-head quality-detail-category-head">
+                                            <h3>{category.title}</h3>
+                                            <span className={`quality-mini-cat ${catNc > 0 ? 'has-nc' : ''}`}>
+                                                <strong>{catNc > 0 ? `${catNc} NC` : `${catC} C`}</strong>
+                                            </span>
+                                        </div>
+
+                                        <div className="quality-detail-items-list">
+                                            {category.items.map((item) => {
+                                                const ans = activeDetailRecord.answers[item.id] ?? 'NA'
+                                                const ansFullLabel =
+                                                    ans === 'C'
+                                                        ? 'C · Conforme'
+                                                        : ans === 'NC'
+                                                            ? 'NC · Não Conforme'
+                                                            : 'NA · Não se Aplica'
+                                                return (
+                                                    <div
+                                                        key={item.id}
+                                                        className={`quality-detail-item-row ${
+                                                            ans === 'NC' ? 'is-nc' : ans === 'C' ? 'is-c' : ''
+                                                        }`}
+                                                    >
+                                                        <p className="quality-detail-item-label">{item.label}</p>
+                                                        <span
+                                                            className={`quality-ans-badge quality-detail-ans-badge ans-${ans.toLowerCase()}`}
+                                                        >
+                                                            {ansFullLabel}
+                                                        </span>
+                                                    </div>
+                                                )
+                                            })}
+                                        </div>
+                                    </div>
+                                )
+                            })}
+                        </div>
+                    </section>
+                )
+            })() : null}
+
+            {/* ══════════════════════════════════════════════════
+                NON-CONFORMITIES DETAIL PAGE (DEDICATED VIEW)
+               ══════════════════════════════════════════════════ */}
+            {view === 'nc-detail' && activeDetailRecord ? (() => {
+                const detailPendingCount = getPendingReinspectionsCount(activeDetailRecord)
+                const detailIsPending = isQualityReinspectionPending(activeDetailRecord)
+                const totalNcs = activeDetailRecord.nonConformities.length
+                const completedNcs = totalNcs - detailPendingCount
+
+                return (
+                    <section className="panel quality-detail-panel" aria-label="Registro de não conformidades da inspeção">
+                        <div className="quality-detail-topbar">
+                            <button
+                                type="button"
+                                className="ghost-btn quality-back-btn"
+                                onClick={() => onNavigate('report')}
+                            >
+                                <svg
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    strokeWidth="2"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    aria-hidden="true"
+                                >
+                                    <polyline points="15 18 9 12 15 6" />
+                                </svg>
+                                <span>Voltar para Auditorias</span>
+                            </button>
+
+                            <div className="quality-detail-topbar-actions">
+                                <button
+                                    type="button"
+                                    className="ghost-btn quality-switch-page-btn"
+                                    onClick={() => {
+                                        onNavigate('checklist-detail')
+                                        window.scrollTo({ top: 0, behavior: 'smooth' })
+                                    }}
+                                >
+                                    <span>Ver Checklist Completo</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    className="ghost-btn"
+                                    onClick={() => openEditModal(activeDetailRecord)}
+                                >
+                                    Editar
+                                </button>
+                            </div>
+                        </div>
+
+                        <div className="panel-header quality-detail-header">
+                            <div className="quality-form-header-left">
+                                <span className="icon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                                        <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+                                        <line x1="12" y1="9" x2="12" y2="13" />
+                                        <line x1="12" y1="17" x2="12.01" y2="17" />
+                                    </svg>
+                                </span>
+                                <div>
+                                    <h2>Não Conformidades · UH {activeDetailRecord.uh}</h2>
+                                    <p className="quality-criteria-legend">
+                                        {totalNcs === 0
+                                            ? 'Nenhum apontamento registrado nesta auditoria'
+                                            : `${totalNcs} registro${totalNcs > 1 ? 's' : ''} · ${detailPendingCount} pendente${detailPendingCount !== 1 ? 's' : ''} · ${completedNcs} OK`}
+                                    </p>
+                                </div>
+                            </div>
+                            <div className="record-top-badges">
+                                <span className="quality-score-badge">
+                                    {activeDetailRecord.conformityPercent}%
+                                </span>
+                                <span
+                                    className={
+                                        activeDetailRecord.status === 'Conforme'
+                                            ? 'status-conforme'
+                                            : 'status-retrabalho'
+                                    }
+                                >
+                                    {activeDetailRecord.status}
+                                </span>
+                                {activeDetailRecord.status === 'Não Conforme' ? (
+                                    <span
+                                        className={
+                                            detailIsPending
+                                                ? 'rework-state-badge pending'
+                                                : 'rework-state-badge done'
+                                        }
+                                    >
+                                        {detailIsPending
+                                            ? `Reinsp. Pendente (${Math.max(1, detailPendingCount)})`
+                                            : 'Reinspeção OK'}
+                                    </span>
+                                ) : null}
+                            </div>
+                        </div>
+
+                        <div className="quality-detail-summary">
+                            <div className="quality-detail-info-grid">
+                                <div className="quality-detail-info-item">
+                                    <span>Inspetor(a)</span>
+                                    <strong>{activeDetailRecord.inspector || 'Não informado'}</strong>
+                                </div>
+                                {activeDetailRecord.housekeeper ? (
+                                    <div className="quality-detail-info-item">
+                                        <span>Camareira</span>
+                                        <strong>{activeDetailRecord.housekeeper}</strong>
+                                    </div>
+                                ) : null}
+                                <div className="quality-detail-info-item">
+                                    <span>Data e Hora</span>
+                                    <strong>
+                                        {formatDateBR(activeDetailRecord.date)} às {activeDetailRecord.time}
+                                    </strong>
+                                </div>
+                                <div className="quality-detail-info-item">
+                                    <span>Observação</span>
+                                    <strong>{activeDetailRecord.note || 'Sem observação'}</strong>
+                                </div>
+                            </div>
+                        </div>
+
+                        {totalNcs === 0 ? (
+                            <div className="empty-state quality-detail-nc-empty">
+                                <span className="empty-state-icon quality-detail-ok-icon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                        <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+                                        <polyline points="22 4 12 14.01 9 11.01" />
+                                    </svg>
+                                </span>
+                                <p>
+                                    <strong>Nenhuma não conformidade registrada</strong>
+                                </p>
+                                <p className="quality-detail-empty-sub">
+                                    Esta auditoria da UH {activeDetailRecord.uh} não possui apontamentos de não conformidade.
+                                </p>
+                                <button
+                                    type="button"
+                                    className="ghost-btn"
+                                    onClick={() => {
+                                        onNavigate('checklist-detail')
+                                        window.scrollTo({ top: 0, behavior: 'smooth' })
+                                    }}
+                                >
+                                    Visualizar checklist completo
+                                </button>
+                            </div>
+                        ) : (
+                            <div className="quality-detail-nc-list" role="list">
+                                {activeDetailRecord.nonConformities.map((nc, index) => {
+                                    const linkedItem = nc.itemId ? QUALITY_ITEMS_BY_ID[nc.itemId] : null
+                                    const isNcOk = nc.reinspectionStatus === 'OK'
+
+                                    return (
+                                        <article
+                                            key={nc.id}
+                                            className={`quality-detail-nc-card ${isNcOk ? 'is-ok' : 'is-pending'}`}
+                                            role="listitem"
+                                        >
+                                            <div className="quality-detail-nc-main">
+                                                <div className="quality-detail-nc-head">
+                                                    <span className="quality-detail-nc-index">#{index + 1}</span>
+                                                    <div className="quality-card-nc-flow">
+                                                        <span className="quality-sector-pill">
+                                                            Setor: {nc.sector}
+                                                        </span>
+                                                        <span className="quality-arrow" aria-hidden="true">
+                                                            →
+                                                        </span>
+                                                        <span
+                                                            className={`rework-state-badge ${
+                                                                isNcOk ? 'done' : 'pending'
+                                                            }`}
+                                                        >
+                                                            Reinspeção: {nc.reinspectionStatus}
+                                                        </span>
+                                                    </div>
+                                                </div>
+
+                                                {linkedItem ? (
+                                                    <span className="quality-nc-linked-tag">
+                                                        Item do checklist: {linkedItem.label}
+                                                    </span>
+                                                ) : null}
+
+                                                <p className="quality-detail-nc-problem">{nc.problem}</p>
+
+                                                {isNcOk && nc.reinspectedAt ? (
+                                                    <small className="quality-nc-audit">
+                                                        Reinspecionado OK em {formatDateTimeBR(nc.reinspectedAt)}
+                                                        {nc.reinspectedByEmail
+                                                            ? ` · ${nc.reinspectedByEmail}`
+                                                            : ''}
+                                                    </small>
+                                                ) : null}
+                                            </div>
+
+                                            <div className="quality-detail-nc-action">
+                                                <button
+                                                    type="button"
+                                                    className={`card-btn ${!isNcOk ? 'highlight' : ''}`}
+                                                    onClick={() =>
+                                                        onToggleNonConformityStatus(
+                                                            activeDetailRecord,
+                                                            nc.id,
+                                                            isNcOk ? 'Pendente' : 'OK',
+                                                        )
+                                                    }
+                                                    disabled={!activeDetailRecord.firestoreId}
+                                                >
+                                                    {isNcOk ? 'Reabrir pendência' : 'Marcar reinspeção OK'}
+                                                </button>
+                                            </div>
+                                        </article>
+                                    )
+                                })}
+                            </div>
+                        )}
+                    </section>
+                )
+            })() : null}
 
             {/* ══════════════════════════════════════════════════
                 EDIT MODAL (FULL CHECKLIST + NÃO CONFORMIDADES)
