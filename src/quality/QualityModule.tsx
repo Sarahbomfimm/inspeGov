@@ -1580,7 +1580,7 @@ export function QualityModule({
                 REPORT VIEW (FILTERS, EXPORTS, CARDS & REINSPECTION)
                ══════════════════════════════════════════════════ */}
             {view === 'report' ? (
-                <section className="panel report-panel">
+                <section className="panel report-panel quality-report-panel">
                     <div className="panel-header">
                         <span className="icon" aria-hidden="true">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -1592,7 +1592,7 @@ export function QualityModule({
                         <span className="badge-count">{viewedRecords.length} auditorias</span>
                     </div>
 
-                    <div className="view-filters">
+                    <div className="view-filters quality-report-filters">
                         <div className="quality-filter-bar">
                             <label className="filter-field">
                                 De
@@ -1670,15 +1670,30 @@ export function QualityModule({
 
                             <label className="filter-field filter-search-field">
                                 Busca
-                                <input
-                                    type="search"
-                                    value={filterSearch}
-                                    onChange={(event) => {
-                                        setFilterSearch(event.target.value)
-                                        setIsFilterActive(true)
-                                    }}
-                                    placeholder="UH, inspetor, problema..."
-                                />
+                                <div className="quality-search-input-wrap">
+                                    <svg
+                                        viewBox="0 0 24 24"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        strokeWidth="2.1"
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                        className="quality-search-icon"
+                                        aria-hidden="true"
+                                    >
+                                        <circle cx="11" cy="11" r="8" />
+                                        <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                                    </svg>
+                                    <input
+                                        type="search"
+                                        value={filterSearch}
+                                        onChange={(event) => {
+                                            setFilterSearch(event.target.value)
+                                            setIsFilterActive(true)
+                                        }}
+                                        placeholder="UH, inspetor, problema..."
+                                    />
+                                </div>
                             </label>
                         </div>
 
@@ -1706,7 +1721,11 @@ export function QualityModule({
                                     Este mês
                                 </button>
                                 {isFilterActive ? (
-                                    <button type="button" className="ghost-btn" onClick={clearFilters}>
+                                    <button
+                                        type="button"
+                                        className="ghost-btn quality-clear-btn"
+                                        onClick={clearFilters}
+                                    >
                                         Limpar filtros
                                     </button>
                                 ) : null}
@@ -1717,12 +1736,32 @@ export function QualityModule({
                                     {exportStats.conformes} conformes · {exportStats.naoConformes} NC ·{' '}
                                     {exportStats.pendingReinspections} pend.
                                 </span>
-                                <button type="button" className="ghost-btn" onClick={handleExportCsv}>
-                                    CSV
-                                </button>
-                                <button type="button" className="ghost-btn" onClick={handleExportExcel}>
-                                    Excel
-                                </button>
+                                <div className="quality-export-btns">
+                                    <button
+                                        type="button"
+                                        className="ghost-btn quality-export-btn"
+                                        onClick={handleExportCsv}
+                                    >
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                                            <polyline points="7 10 12 15 17 10" />
+                                            <line x1="12" y1="15" x2="12" y2="3" />
+                                        </svg>
+                                        <span>CSV</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="ghost-btn quality-export-btn"
+                                        onClick={handleExportExcel}
+                                    >
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                                            <polyline points="7 10 12 15 17 10" />
+                                            <line x1="12" y1="15" x2="12" y2="3" />
+                                        </svg>
+                                        <span>Excel</span>
+                                    </button>
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -2123,12 +2162,24 @@ export function QualityModule({
                             <div className="quality-detail-topbar-actions">
                                 <button
                                     type="button"
-                                    className="ghost-btn quality-switch-page-btn"
+                                    className="ghost-btn quality-switch-page-btn is-primary"
                                     onClick={() => {
                                         onNavigate('checklist-detail')
                                         window.scrollTo({ top: 0, behavior: 'smooth' })
                                     }}
                                 >
+                                    <svg
+                                        viewBox="0 0 24 24"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        strokeWidth="2"
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                        aria-hidden="true"
+                                    >
+                                        <path d="M9 11l3 3L22 4" />
+                                        <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+                                    </svg>
                                     <span>Ver Checklist Completo</span>
                                 </button>
                                 <button
@@ -2292,6 +2343,11 @@ export function QualityModule({
                                                 <button
                                                     type="button"
                                                     className={`card-btn ${!isNcOk ? 'highlight' : ''}`}
+                                                    title={
+                                                        isNcOk
+                                                            ? 'Reabrir pendência de reinspeção'
+                                                            : 'Marcar reinspeção como OK'
+                                                    }
                                                     onClick={() =>
                                                         onToggleNonConformityStatus(
                                                             activeDetailRecord,
@@ -2301,7 +2357,7 @@ export function QualityModule({
                                                     }
                                                     disabled={!activeDetailRecord.firestoreId}
                                                 >
-                                                    {isNcOk ? 'Reabrir pendência' : 'Marcar reinspeção OK'}
+                                                    {isNcOk ? 'Reabrir' : 'Marcar OK'}
                                                 </button>
                                             </div>
                                         </article>

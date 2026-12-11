@@ -2424,20 +2424,6 @@ function App() {
                         </button>
                     </div>
 
-                    <button
-                        type="button"
-                        className="sidebar-new-cta"
-                        onClick={activeModule === 'quality' ? navigateToQualityRegister : navigateToInspectionRegister}
-                    >
-                        <span className="sidebar-new-cta-icon" aria-hidden="true">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                                <line x1="12" y1="5" x2="12" y2="19" />
-                                <line x1="5" y1="12" x2="19" y2="12" />
-                            </svg>
-                        </span>
-                        <span>{activeModule === 'quality' ? 'Novo Checklist' : 'Nova Inspeção'}</span>
-                    </button>
-
                     <div className="sidebar-footer-profile">
                         <div className="user-profile-sidebar">
                             <div className="avatar">{userInitials}</div>
@@ -2476,32 +2462,6 @@ function App() {
                                     ? `Inspeção da Qualidade · ${currentMonthLabel}`
                                     : `Governança operacional · ${currentMonthLabel}`}
                             </p>
-                            <div className="module-switcher" role="tablist" aria-label="Módulos do sistema">
-                                <button
-                                    type="button"
-                                    role="tab"
-                                    aria-selected={activeModule === 'governance'}
-                                    className={activeModule === 'governance' ? 'module-switch-btn active' : 'module-switch-btn'}
-                                    onClick={() => setActiveModule('governance')}
-                                >
-                                    Governança
-                                    {monthStats.retrabalhoPendente > 0 ? (
-                                        <span className="module-switch-badge">{monthStats.retrabalhoPendente}</span>
-                                    ) : null}
-                                </button>
-                                <button
-                                    type="button"
-                                    role="tab"
-                                    aria-selected={activeModule === 'quality'}
-                                    className={activeModule === 'quality' ? 'module-switch-btn active quality' : 'module-switch-btn quality'}
-                                    onClick={() => setActiveModule('quality')}
-                                >
-                                    Inspeção da Qualidade
-                                    {qualityPendingCount > 0 ? (
-                                        <span className="module-switch-badge warn">{qualityPendingCount}</span>
-                                    ) : null}
-                                </button>
-                            </div>
                         </div>
                         <div className="braver-header-actions">
                             <div className="braver-avatar-cluster" aria-label="Equipe e unidade">

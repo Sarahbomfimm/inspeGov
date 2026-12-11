@@ -966,48 +966,8 @@ body.dark-theme .nav-counter {
   background: var(--secondary);
 }
 
-/* Braver "Add New Project" Soft Card Button */
-.sidebar-new-cta {
-  margin-top: auto;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  padding: 1rem;
-  background: var(--bg-surface-subtle);
-  border: 1px dashed var(--border-dashed);
-  border-radius: var(--radius-lg);
-  color: var(--text-main);
-  font-size: 0.875rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all var(--transition);
-}
-
-.sidebar-new-cta:hover {
-  border-color: var(--primary);
-  background: var(--bg-active-tint);
-  color: var(--primary);
-}
-
-.sidebar-new-cta-icon {
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
-  display: grid;
-  place-items: center;
-  box-shadow: var(--shadow-xs);
-}
-
-.sidebar-new-cta-icon svg {
-  width: 18px;
-  height: 18px;
-}
-
 .sidebar-footer-profile {
+  margin-top: auto;
   border-top: 1px solid var(--border);
   padding-top: 0.9rem;
   display: flex;
@@ -2478,6 +2438,7 @@ body.dark-theme .badge-count {
 }
 
 .ghost-btn {
+  padding: 0 0.85rem;
   border: 1px solid var(--border-card);
   background: var(--bg-surface);
   color: var(--text-main);
@@ -2774,7 +2735,6 @@ body.dark-theme .badge-count {
   .app-shell.sidebar-collapsed .quick-link-label,
   .app-shell.sidebar-collapsed .nav-counter,
   .app-shell.sidebar-collapsed .quick-sublink span:not(.workspace-dot),
-  .app-shell.sidebar-collapsed .sidebar-new-cta span:not(.sidebar-new-cta-icon),
   .app-shell.sidebar-collapsed .user-info-sidebar,
   .app-shell.sidebar-collapsed .sidebar-actions-row {
     display: none;
@@ -2845,72 +2805,8 @@ body.dark-theme .badge-count {
 
 
 /* ============================================================
-   Módulo: Inspeção da Qualidade & Seletor de Módulos
+   Módulo: Inspeção da Qualidade
    ============================================================ */
-
-.module-switcher {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  margin-top: 0.75rem;
-  padding: 0.25rem;
-  background: var(--bg-surface-subtle);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  max-width: 100%;
-  flex-wrap: wrap;
-}
-
-.module-switch-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  padding: 0.45rem 0.85rem;
-  border: 1px solid transparent;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--text-sub);
-  font-size: 0.84rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: var(--transition);
-}
-
-.module-switch-btn:hover {
-  color: var(--text-strong);
-  background: var(--bg-surface-hover);
-}
-
-.module-switch-btn.active {
-  background: var(--bg-surface);
-  color: var(--primary);
-  border-color: var(--border-card);
-  box-shadow: var(--shadow-xs);
-}
-
-.module-switch-btn.quality.active {
-  color: var(--secondary);
-}
-
-.module-switch-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 1.25rem;
-  height: 1.25rem;
-  padding: 0 0.35rem;
-  border-radius: 999px;
-  font-size: 0.72rem;
-  font-weight: 700;
-  background: var(--primary-soft);
-  color: var(--primary);
-}
-
-.module-switch-badge.warn {
-  background: var(--warning-bg);
-  color: var(--warning-text);
-  border: 1px solid var(--warning-border);
-}
 
 /* Quality Register & Detail Layout */
 .content-grid.view-quality-register,
@@ -3529,23 +3425,94 @@ body.dark-theme .badge-count {
   color: var(--warning-text);
 }
 
-/* Quality Report Filters */
+/* Quality Report Header & Compact Filters */
+.quality-report-panel .panel-header {
+  margin-bottom: 0.8rem;
+  padding-bottom: 0.65rem;
+}
+
+.view-filters.quality-report-filters {
+  padding: 0.65rem 0.75rem;
+  margin-bottom: 0.85rem;
+}
+
 .quality-filter-bar {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0.65rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.45rem 0.5rem;
 }
 
-@media (min-width: 640px) {
-  .quality-filter-bar {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (min-width: 1024px) {
+@media (min-width: 768px) {
   .quality-filter-bar {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.5rem 0.55rem;
   }
+}
+
+@media (min-width: 1280px) {
+  .quality-filter-bar {
+    grid-template-columns:
+      repeat(2, minmax(122px, 0.95fr))
+      minmax(104px, 0.85fr)
+      minmax(108px, 0.9fr)
+      minmax(122px, 1fr)
+      minmax(145px, 1.35fr);
+    gap: 0.5rem;
+    align-items: end;
+  }
+}
+
+.quality-filter-bar .filter-field {
+  gap: 0.2rem;
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--text-sub);
+  line-height: 1.2;
+}
+
+.quality-filter-bar .filter-field input,
+.quality-filter-bar .filter-field select {
+  min-height: 34px;
+  height: 34px;
+  padding: 0 0.55rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.8rem;
+  line-height: 1.2;
+  transition: border-color var(--transition), box-shadow var(--transition);
+}
+
+.quality-filter-bar .filter-field input[type="date"] {
+  padding: 0 0.45rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.quality-filter-bar .filter-field input:focus,
+.quality-filter-bar .filter-field select:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px var(--primary-soft);
+}
+
+.quality-search-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.quality-search-icon {
+  position: absolute;
+  left: 0.55rem;
+  width: 13px;
+  height: 13px;
+  color: var(--text-muted);
+  pointer-events: none;
+  flex-shrink: 0;
+}
+
+.quality-filter-bar .quality-search-input-wrap input {
+  padding-left: 1.75rem;
 }
 
 .quality-filter-actions {
@@ -3553,24 +3520,83 @@ body.dark-theme .badge-count {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
-  margin-top: 0.75rem;
-  padding-top: 0.75rem;
+  gap: 0.5rem 0.75rem;
+  margin-top: 0.55rem;
+  padding-top: 0.55rem;
   border-top: 1px solid var(--border);
 }
 
 .quality-preset-pills,
-.quality-export-actions {
+.quality-export-actions,
+.quality-export-btns {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.45rem;
+  gap: 0.35rem;
+}
+
+.quality-preset-pills .preset-btn {
+  padding: 0.24rem 0.62rem;
+  font-size: 0.73rem;
+  line-height: 1.2;
+  background: var(--bg-surface);
+  transition: var(--transition);
+}
+
+.quality-preset-pills .preset-btn:hover:not(.active) {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.quality-filter-actions .quality-clear-btn {
+  min-height: 26px;
+  height: 26px;
+  padding: 0 0.6rem;
+  border-radius: 999px;
+  font-size: 0.73rem;
+  color: var(--text-sub);
+  transition: var(--transition);
+}
+
+.quality-filter-actions .quality-clear-btn:hover {
+  border-color: var(--danger-border);
+  color: var(--danger-text);
+  background: var(--danger-bg);
+}
+
+.quality-export-actions {
+  gap: 0.5rem;
 }
 
 .quality-export-summary {
-  font-size: 0.8rem;
+  font-size: 0.74rem;
   color: var(--text-sub);
-  margin-right: 0.25rem;
+  white-space: nowrap;
+}
+
+.quality-filter-actions .quality-export-btn {
+  min-height: 28px;
+  height: 28px;
+  padding: 0 0.6rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.74rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  transition: var(--transition);
+}
+
+.quality-filter-actions .quality-export-btn svg {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+
+.quality-filter-actions .quality-export-btn:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: var(--bg-active-tint);
 }
 
 /* Quality Report Cards (Standardized Uniform Size) */
@@ -3891,6 +3917,28 @@ body.dark-theme .badge-count {
   align-items: center;
   gap: 0.45rem;
   font-weight: 600;
+  transition: all var(--transition);
+}
+
+.quality-switch-page-btn svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.quality-switch-page-btn.is-primary {
+  padding: 0 1rem;
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(1, 119, 251, 0.24);
+}
+
+.quality-switch-page-btn.is-primary:hover {
+  background: var(--primary-hover);
+  border-color: var(--primary-hover);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(1, 119, 251, 0.32);
 }
 
 .quality-switch-page-btn.has-nc {
@@ -4123,7 +4171,10 @@ body.dark-theme .badge-count {
 .quality-detail-nc-action .card-btn {
   flex: 0 0 auto;
   white-space: nowrap;
-  padding: 0.5rem 0.95rem;
+  min-height: 28px;
+  padding: 0.25rem 0.6rem;
+  font-size: 0.72rem;
+  line-height: 1.2;
 }
 
 /* Edit modal wider for checklist */
