@@ -219,6 +219,36 @@ const getUserDisplayName = (email: string) => {
 const isInspectionStatus = (value: unknown): value is InspectionStatus =>
     value === 'Conforme' || value === 'Retrabalho'
 
+const sanitizeQualityNonConformity = (
+    nc: QualityNonConformity,
+    nowIso: string,
+    userEmail: string,
+): QualityNonConformity => {
+    const sanitized: QualityNonConformity = {
+        id: nc.id,
+        problem: nc.problem.trim(),
+        sector: nc.sector,
+        reinspectionStatus: nc.reinspectionStatus,
+    }
+
+    if (typeof nc.itemId === 'string' && nc.itemId.trim()) {
+        sanitized.itemId = nc.itemId.trim()
+    }
+
+    if (nc.reinspectionStatus === 'OK') {
+        sanitized.reinspectedAt =
+            typeof nc.reinspectedAt === 'string' && nc.reinspectedAt.trim()
+                ? nc.reinspectedAt
+                : nowIso
+        sanitized.reinspectedByEmail =
+            typeof nc.reinspectedByEmail === 'string' && nc.reinspectedByEmail.trim()
+                ? nc.reinspectedByEmail
+                : userEmail
+    }
+
+    return sanitized
+}
+
 const getFirebaseErrorMessage = (error: unknown, fallback: string) => {
     if (typeof error === 'object' && error !== null && 'code' in error) {
         const code = String((error as { code?: unknown }).code ?? '')
@@ -818,18 +848,26 @@ function App() {
                             : []
                         const parsedNcs: QualityNonConformity[] = rawNcs
                             .filter((nc): nc is Record<string, unknown> => typeof nc === 'object' && nc !== null)
-                            .map((nc, idx) => ({
-                                id: typeof nc.id === 'string' && nc.id ? nc.id : `nc-${snapshotDoc.id}-${idx}`,
-                                itemId: typeof nc.itemId === 'string' ? nc.itemId : undefined,
-                                problem: typeof nc.problem === 'string' ? nc.problem : '',
-                                sector: isQualitySector(nc.sector) ? nc.sector : 'Governança',
-                                reinspectionStatus: isQualityReinspectionStatus(nc.reinspectionStatus)
-                                    ? nc.reinspectionStatus
-                                    : 'Pendente',
-                                reinspectedAt: typeof nc.reinspectedAt === 'string' ? nc.reinspectedAt : undefined,
-                                reinspectedByEmail:
-                                    typeof nc.reinspectedByEmail === 'string' ? nc.reinspectedByEmail : undefined,
-                            }))
+                            .map((nc, idx) => {
+                                const parsed: QualityNonConformity = {
+                                    id: typeof nc.id === 'string' && nc.id ? nc.id : `nc-${snapshotDoc.id}-${idx}`,
+                                    problem: typeof nc.problem === 'string' ? nc.problem : '',
+                                    sector: isQualitySector(nc.sector) ? nc.sector : 'Governança',
+                                    reinspectionStatus: isQualityReinspectionStatus(nc.reinspectionStatus)
+                                        ? nc.reinspectionStatus
+                                        : 'Pendente',
+                                }
+                                if (typeof nc.itemId === 'string' && nc.itemId.trim()) {
+                                    parsed.itemId = nc.itemId
+                                }
+                                if (typeof nc.reinspectedAt === 'string' && nc.reinspectedAt.trim()) {
+                                    parsed.reinspectedAt = nc.reinspectedAt
+                                }
+                                if (typeof nc.reinspectedByEmail === 'string' && nc.reinspectedByEmail.trim()) {
+                                    parsed.reinspectedByEmail = nc.reinspectedByEmail
+                                }
+                                return parsed
+                            })
                             .filter((nc) => nc.problem.trim().length > 0)
 
                         const evaluation = evaluateQualityAnswers(parsedAnswers, parsedNcs)
@@ -1290,16 +1328,20 @@ function App() {
 
         setIsSavingQualityNew(true)
         const nowIso = new Date().toISOString()
+        const userEmail = currentUser.email ?? ''
 
         const newRecord: QualityInspectionRecord = {
             ...payload,
+            nonConformities: payload.nonConformities.map((nc) =>
+                sanitizeQualityNonConformity(nc, nowIso, userEmail),
+            ),
             id: Date.now(),
             ownerId: currentUser.uid,
             recordType: 'quality',
             createdAt: nowIso,
             updatedAt: nowIso,
-            createdByEmail: currentUser.email ?? '',
-            updatedByEmail: currentUser.email ?? '',
+            createdByEmail: userEmail,
+            updatedByEmail: userEmail,
         }
 
         try {
@@ -1337,12 +1379,19 @@ function App() {
             return false
         }
 
+        const nowIso = new Date().toISOString()
+        const userEmail = currentUser?.email ?? ''
+        const sanitizedNcs = updates.nonConformities.map((nc) =>
+            sanitizeQualityNonConformity(nc, nowIso, userEmail),
+        )
+
         setIsSavingQualityEdit(true)
         try {
             await updateDoc(doc(db, 'inspections', record.firestoreId), {
                 ...updates,
-                updatedAt: new Date().toISOString(),
-                updatedByEmail: currentUser?.email ?? '',
+                nonConformities: sanitizedNcs,
+                updatedAt: nowIso,
+                updatedByEmail: userEmail,
             })
             pushNotification(`Inspeção da qualidade da UH ${updates.uh} atualizada.`, 'sucesso')
             return true
@@ -1368,21 +1417,28 @@ function App() {
         }
 
         const nowIso = new Date().toISOString()
+        const userEmail = currentUser?.email ?? ''
         const updatedNcs = record.nonConformities.map((nc) => {
-            if (nc.id !== nonConformityId) return nc
-            return {
-                ...nc,
-                reinspectionStatus: nextStatus,
-                reinspectedAt: nextStatus === 'OK' ? nowIso : '',
-                reinspectedByEmail: nextStatus === 'OK' ? currentUser?.email ?? '' : '',
+            if (nc.id !== nonConformityId) {
+                return sanitizeQualityNonConformity(nc, nowIso, userEmail)
             }
+            return sanitizeQualityNonConformity(
+                {
+                    ...nc,
+                    reinspectionStatus: nextStatus,
+                    reinspectedAt: nextStatus === 'OK' ? nowIso : undefined,
+                    reinspectedByEmail: nextStatus === 'OK' ? userEmail : undefined,
+                },
+                nowIso,
+                userEmail,
+            )
         })
 
         try {
             await updateDoc(doc(db, 'inspections', record.firestoreId), {
                 nonConformities: updatedNcs,
                 updatedAt: nowIso,
-                updatedByEmail: currentUser?.email ?? '',
+                updatedByEmail: userEmail,
             })
             pushNotification(
                 nextStatus === 'OK'
