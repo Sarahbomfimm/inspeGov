@@ -2808,7 +2808,8 @@ body.dark-theme .badge-count {
    Módulo: Inspeção da Qualidade
    ============================================================ */
 
-/* Quality Register & Detail Layout */
+/* Quality & Governance Checklist Register & Detail Layout */
+.content-grid.view-inspections-register,
 .content-grid.view-quality-register,
 .content-grid.view-quality-detail {
   max-width: 980px;
@@ -5011,4 +5012,343 @@ body.dark-theme .badge-count {
   background: var(--warning-bg);
   color: var(--warning-text);
   border: 1px solid var(--warning-border);
+}
+
+.legacy-record-tag {
+  font-size: 0.67rem;
+  font-weight: 600;
+  padding: 0.12rem 0.42rem;
+  border-radius: 999px;
+  border: 1px dashed var(--border-card);
+  color: var(--text-muted);
+  background: var(--bg-surface-subtle);
+}
+
+/* ============================================================
+   Módulo: Checklist de Inspeção da Governança
+   ============================================================ */
+
+.gov-meta-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.85rem;
+}
+
+@media (min-width: 640px) {
+  .gov-meta-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 960px) {
+  .gov-meta-grid {
+    grid-template-columns: 0.85fr 1.25fr 1.25fr 0.95fr 0.75fr;
+  }
+}
+
+.gov-na-shortcut-btn {
+  padding: 0.28rem 0.62rem;
+  font-size: 0.74rem;
+  font-weight: 600;
+  min-height: 28px;
+}
+
+.gov-nc-callout {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.8rem 0.95rem;
+  border-radius: var(--radius-md);
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-border);
+  color: var(--danger-text);
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.gov-nc-callout strong {
+  font-weight: 700;
+}
+
+.gov-nc-callout ul {
+  margin: 0;
+  padding-left: 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.gov-card-checklist-action {
+  margin-top: 0.35rem;
+}
+
+.gov-edit-checklist-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.gov-attach-checklist-btn {
+  width: 100%;
+  justify-content: center;
+  border-style: dashed;
+  padding: 0.65rem 0.85rem;
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
+/* ============================================================
+   Observação de Fechamento de Reinspeção (Qualidade & Governança)
+   ============================================================ */
+
+.reinspection-closing-overlay {
+  z-index: 320;
+}
+
+.reinspection-closing-card {
+  max-width: 520px;
+}
+
+@media (min-width: 640px) {
+  .reinspection-closing-overlay {
+    align-items: center;
+    padding: 1.5rem;
+  }
+
+  .reinspection-closing-card {
+    border-radius: var(--radius-xl);
+    padding: 1.5rem;
+  }
+}
+
+.reinspection-closing-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-bottom: 0.85rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.reinspection-closing-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.reinspection-closing-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: var(--success-bg);
+  border: 1px solid var(--success-border);
+  color: var(--success-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.reinspection-closing-icon svg {
+  width: 20px;
+  height: 20px;
+}
+
+.reinspection-closing-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.25rem;
+}
+
+.reinspection-closing-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.14rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.reinspection-closing-badge.module {
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-card);
+  color: var(--text-sub);
+}
+
+.reinspection-closing-subtitle {
+  margin: 0.85rem 0 0.75rem !important;
+  font-size: 0.85rem !important;
+  color: var(--text-sub);
+  line-height: 1.45;
+}
+
+.reinspection-closing-context {
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 0.7rem 0.85rem;
+  margin-bottom: 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.reinspection-closing-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.reinspection-closing-items li {
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+  font-size: 0.82rem;
+  color: var(--text-main);
+}
+
+.reinspection-closing-items li strong {
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.reinspection-closing-items li span {
+  font-size: 0.75rem;
+  color: var(--text-sub);
+}
+
+.reinspection-closing-origin-note {
+  margin: 0 !important;
+  padding-top: 0.4rem;
+  border-top: 1px dashed var(--border-dashed);
+  font-size: 0.79rem !important;
+  color: var(--text-sub);
+  line-height: 1.4 !important;
+}
+
+.reinspection-closing-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.reinspection-closing-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.reinspection-closing-form textarea {
+  width: 100%;
+  min-height: 96px;
+  padding: 0.7rem 0.85rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-card);
+  background: var(--bg-surface-subtle);
+  color: var(--text-strong);
+  font-family: inherit;
+  font-size: 0.9rem;
+  line-height: 1.45;
+  resize: vertical;
+  transition: border-color var(--transition), box-shadow var(--transition);
+}
+
+.reinspection-closing-form textarea:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+
+.reinspection-closing-hint {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.reinspection-closing-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.6rem;
+  margin-top: 0.55rem;
+}
+
+.reinspection-closing-actions .ghost-btn {
+  min-height: 42px;
+  padding: 0.55rem 1rem;
+}
+
+.reinspection-closing-actions .save-btn {
+  width: auto;
+  min-height: 42px;
+  padding: 0.55rem 1.2rem;
+  margin-top: 0;
+}
+
+.reinspection-closing-note-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.18rem;
+  margin-top: 0.45rem;
+  padding: 0.55rem 0.75rem;
+  border-radius: var(--radius-sm);
+  background: var(--success-bg);
+  border: 1px solid var(--success-border);
+  color: var(--success-text);
+  font-size: 0.8rem;
+  line-height: 1.42;
+}
+
+.reinspection-closing-note-box strong {
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  opacity: 0.92;
+}
+
+.rework-alert-closing-note {
+  margin: 0.3rem 0 0 !important;
+  padding-top: 0.3rem;
+  border-top: 1px dashed var(--success-border);
+  font-size: 0.78rem !important;
+  color: var(--success-text) !important;
+  line-height: 1.4 !important;
+}
+
+.quality-meta-closing-note {
+  color: var(--success-text) !important;
+}
+
+.quality-nc-closing-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin-top: 0.55rem;
+  padding-top: 0.55rem;
+  border-top: 1px dashed var(--border-dashed);
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--success-text);
+}
+
+.quality-nc-closing-field input {
+  width: 100%;
+  min-height: 36px;
+  padding: 0.42rem 0.65rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--success-border);
+  background: var(--bg-surface);
+  color: var(--text-strong);
+  font-size: 0.83rem;
 }

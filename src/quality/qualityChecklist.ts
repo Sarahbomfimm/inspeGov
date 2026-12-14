@@ -48,6 +48,7 @@ export interface QualityNonConformity {
     reinspectionStatus: QualityReinspectionStatus
     reinspectedAt?: string
     reinspectedByEmail?: string
+    reinspectionClosingNote?: string
 }
 
 export interface QualityInspectionRecord {
@@ -71,6 +72,7 @@ export interface QualityInspectionRecord {
     status: QualityOverallStatus
     conformityPercent: number
     note: string
+    legacyPaperAudit?: boolean
 }
 
 export interface QualityScheduleRecord {

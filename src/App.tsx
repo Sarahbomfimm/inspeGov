@@ -36,9 +36,25 @@ import {
 } from './quality/qualityChecklist'
 import {
     QualityModule,
+    UhCombobox,
     type QualityReportFilterPreset,
     type QualityView,
 } from './quality/QualityModule'
+import {
+    ALL_GOVERNANCE_ITEMS,
+    GOVERNANCE_CHECKLIST_CATEGORIES,
+    buildAllConformeGovernanceAnswers,
+    buildEmptyGovernanceAnswers,
+    evaluateGovernanceAnswers,
+    hasGovernanceChecklist,
+    isFirstFloorUh,
+    isGovernanceAnswer,
+    type GovernanceAnswer,
+} from './governance/governanceChecklist'
+import {
+    ReinspectionClosingModal,
+    type ReinspectionClosingModalItem,
+} from './ReinspectionClosingModal'
 import './App.css'
 
 type HotelKey = 'praia' | 'express'
@@ -50,7 +66,7 @@ type ReworkExecutionFilter = 'Todos' | 'Pendentes' | 'Executados'
 type ViewPreset = 'today' | 'week' | 'month' | null
 type ConfirmAction = 'excluir' | 'limpar'
 type WorkspaceView = 'overview' | 'inspections'
-type InspectionSection = 'report' | 'register'
+type InspectionSection = 'report' | 'register' | 'checklist-detail'
 
 interface InspectionRecord {
     id: number
@@ -63,6 +79,7 @@ interface InspectionRecord {
     reworkDone?: boolean
     reworkCompletedAt?: string
     reworkCompletedByEmail?: string
+    reworkClosingNote?: string
     hotel?: string
     housekeeper: string
     inspector: string
@@ -72,6 +89,8 @@ interface InspectionRecord {
     month: string
     time: string
     note: string
+    answers?: Record<string, GovernanceAnswer>
+    conformityPercent?: number
 }
 
 interface NotificationItem {
@@ -219,6 +238,8 @@ const getUserDisplayName = (email: string) => {
 const isInspectionStatus = (value: unknown): value is InspectionStatus =>
     value === 'Conforme' || value === 'Retrabalho'
 
+const normalizeUhCode = (raw: string) => raw.trim().replace(/^uh\s*/i, '').trim()
+
 const sanitizeQualityNonConformity = (
     nc: QualityNonConformity,
     nowIso: string,
@@ -244,6 +265,9 @@ const sanitizeQualityNonConformity = (
             typeof nc.reinspectedByEmail === 'string' && nc.reinspectedByEmail.trim()
                 ? nc.reinspectedByEmail
                 : userEmail
+        if (typeof nc.reinspectionClosingNote === 'string' && nc.reinspectionClosingNote.trim()) {
+            sanitized.reinspectionClosingNote = nc.reinspectionClosingNote.trim()
+        }
     }
 
     return sanitized
@@ -320,6 +344,10 @@ function App() {
     const [date, setDate] = useState(initialNow.date)
     const [time, setTime] = useState(initialNow.time)
     const [note, setNote] = useState('')
+    const [govAnswers, setGovAnswers] = useState<Record<string, GovernanceAnswer | undefined>>(() =>
+        buildEmptyGovernanceAnswers(),
+    )
+    const [govDetailRecordKey, setGovDetailRecordKey] = useState<string | null>(null)
 
     const [isPageLoading, setIsPageLoading] = useState(true)
     const [isAuthLoading, setIsAuthLoading] = useState(true)
@@ -342,10 +370,44 @@ function App() {
     const [editInspector, setEditInspector] = useState('')
     const [editStatus, setEditStatus] = useState<InspectionStatus>('Conforme')
     const [editReworkDone, setEditReworkDone] = useState(false)
+    const [editReworkClosingNote, setEditReworkClosingNote] = useState('')
     const [editDate, setEditDate] = useState(initialNow.date)
     const [editTime, setEditTime] = useState(initialNow.time)
     const [editNote, setEditNote] = useState('')
+    const [editGovAnswers, setEditGovAnswers] = useState<Record<string, GovernanceAnswer | undefined>>(() =>
+        buildEmptyGovernanceAnswers(),
+    )
+    const [editHasChecklist, setEditHasChecklist] = useState(false)
     const [editRecordAudit, setEditRecordAudit] = useState<InspectionRecord | null>(null)
+    const [govClosingModal, setGovClosingModal] = useState<
+        | {
+              mode: 'mark-done'
+              record: InspectionRecord
+              note: string
+          }
+        | {
+              mode: 'edit-save'
+              record: InspectionRecord
+              payload: {
+                  uh: string
+                  housekeeper: string
+                  inspector: string
+                  status: InspectionStatus
+                  reworkDone: boolean
+                  reworkCompletedAt: string | null
+                  reworkCompletedByEmail: string
+                  date: string
+                  month: string
+                  time: string
+                  note: string
+                  answers?: Record<string, GovernanceAnswer>
+                  conformityPercent?: number
+              }
+              note: string
+          }
+        | null
+    >(null)
+    const [isSavingGovClosing, setIsSavingGovClosing] = useState(false)
 
     const [viewStartDate, setViewStartDate] = useState(initialNow.date)
     const [viewEndDate, setViewEndDate] = useState(initialNow.date)
@@ -516,9 +578,10 @@ function App() {
                     if (searchTerm) {
                         const uhMatch = record.uh.toLowerCase().includes(searchTerm)
                         const noteMatch = record.note.toLowerCase().includes(searchTerm)
+                        const closingNoteMatch = (record.reworkClosingNote ?? '').toLowerCase().includes(searchTerm)
                         const housekeeperMatch = (record.housekeeper ?? '').toLowerCase().includes(searchTerm)
                         const inspectorMatch = (record.inspector ?? '').toLowerCase().includes(searchTerm)
-                        if (!uhMatch && !noteMatch && !housekeeperMatch && !inspectorMatch) {
+                        if (!uhMatch && !noteMatch && !closingNoteMatch && !housekeeperMatch && !inspectorMatch) {
                             return false
                         }
                     }
@@ -709,6 +772,38 @@ function App() {
                     ? 'Atenção moderada'
                     : 'Situação estável'
 
+        const checklistMonthRecords = currentMonthRecords.filter((record) =>
+            hasGovernanceChecklist(record.answers),
+        )
+        const categoryBreakdown = GOVERNANCE_CHECKLIST_CATEGORIES.map((category) => {
+            let cCount = 0
+            let ncCount = 0
+            let naCount = 0
+
+            checklistMonthRecords.forEach((record) => {
+                category.items.forEach((item) => {
+                    const ans = record.answers?.[item.id]
+                    if (ans === 'C') cCount += 1
+                    else if (ans === 'NC') ncCount += 1
+                    else if (ans === 'NA') naCount += 1
+                })
+            })
+
+            const applicable = cCount + ncCount
+            const percent = applicable > 0 ? Math.round((cCount / applicable) * 100) : 100
+
+            return {
+                id: category.id,
+                title: category.title,
+                shortTitle: category.shortTitle,
+                cCount,
+                ncCount,
+                naCount,
+                applicable,
+                percent,
+            }
+        })
+
         return {
             trend,
             maxTotal,
@@ -723,8 +818,41 @@ function App() {
             conformityDelta,
             pendingPressure,
             operationalScore,
+            checklistRecordsCount: checklistMonthRecords.length,
+            categoryBreakdown,
         }
     }, [currentMonthRecords, monthStats])
+
+    const govFormSummary = useMemo(() => evaluateGovernanceAnswers(govAnswers), [govAnswers])
+    const govNcItems = useMemo(
+        () => ALL_GOVERNANCE_ITEMS.filter((item) => govAnswers[item.id] === 'NC'),
+        [govAnswers],
+    )
+    const editGovSummary = useMemo(() => evaluateGovernanceAnswers(editGovAnswers), [editGovAnswers])
+    const editGovNcItems = useMemo(
+        () => ALL_GOVERNANCE_ITEMS.filter((item) => editGovAnswers[item.id] === 'NC'),
+        [editGovAnswers],
+    )
+
+    const activeGovDetailRecord = useMemo(() => {
+        if (!govDetailRecordKey) return null
+        return (
+            filteredRecords.find(
+                (record) => (record.firestoreId ?? String(record.id)) === govDetailRecordKey,
+            ) ?? null
+        )
+    }, [filteredRecords, govDetailRecordKey])
+
+    useEffect(() => {
+        if (
+            activeModule === 'governance' &&
+            workspaceView === 'inspections' &&
+            inspectionSection === 'checklist-detail' &&
+            !activeGovDetailRecord
+        ) {
+            setInspectionSection('report')
+        }
+    }, [activeModule, workspaceView, inspectionSection, activeGovDetailRecord])
 
     const userDisplayName = useMemo(() => getUserDisplayName(loggedUserEmail), [loggedUserEmail])
     const userInitials = useMemo(() => getUserInitials(loggedUserEmail), [loggedUserEmail])
@@ -866,6 +994,9 @@ function App() {
                                 if (typeof nc.reinspectedByEmail === 'string' && nc.reinspectedByEmail.trim()) {
                                     parsed.reinspectedByEmail = nc.reinspectedByEmail
                                 }
+                                if (typeof nc.reinspectionClosingNote === 'string' && nc.reinspectionClosingNote.trim()) {
+                                    parsed.reinspectionClosingNote = nc.reinspectionClosingNote.trim()
+                                }
                                 return parsed
                             })
                             .filter((nc) => nc.problem.trim().length > 0)
@@ -901,6 +1032,7 @@ function App() {
                                     ? rawData.conformityPercent
                                     : evaluation.conformityPercent,
                             note: typeof rawData.note === 'string' ? rawData.note : '',
+                            ...(rawData.legacyPaperAudit === true ? { legacyPaperAudit: true } : {}),
                         })
                         return
                     }
@@ -917,6 +1049,31 @@ function App() {
                         return
                     }
 
+                    const rawGovAnswers =
+                        typeof rawData.answers === 'object' && rawData.answers !== null
+                            ? (rawData.answers as Record<string, unknown>)
+                            : null
+                    let parsedGovAnswers: Record<string, GovernanceAnswer> | undefined
+                    let parsedGovConformity: number | undefined
+
+                    if (rawGovAnswers) {
+                        const hasAnyValidAnswer = ALL_GOVERNANCE_ITEMS.some((item) =>
+                            isGovernanceAnswer(rawGovAnswers[item.id]),
+                        )
+                        if (hasAnyValidAnswer) {
+                            parsedGovAnswers = {}
+                            ALL_GOVERNANCE_ITEMS.forEach((item) => {
+                                const val = rawGovAnswers[item.id]
+                                parsedGovAnswers![item.id] = isGovernanceAnswer(val) ? val : 'NA'
+                            })
+                            const govEval = evaluateGovernanceAnswers(parsedGovAnswers)
+                            parsedGovConformity =
+                                typeof data.conformityPercent === 'number'
+                                    ? data.conformityPercent
+                                    : govEval.conformityPercent
+                        }
+                    }
+
                     nextRecords.push({
                         id: data.id,
                         firestoreId: snapshotDoc.id,
@@ -928,6 +1085,10 @@ function App() {
                         reworkDone: typeof data.reworkDone === 'boolean' ? data.reworkDone : false,
                         reworkCompletedAt: typeof data.reworkCompletedAt === 'string' ? data.reworkCompletedAt : undefined,
                         reworkCompletedByEmail: typeof data.reworkCompletedByEmail === 'string' ? data.reworkCompletedByEmail : undefined,
+                        reworkClosingNote:
+                            typeof data.reworkClosingNote === 'string' && data.reworkClosingNote.trim()
+                                ? data.reworkClosingNote.trim()
+                                : undefined,
                         hotel: typeof data.hotel === 'string' ? data.hotel : 'praia',
                         housekeeper: typeof data.housekeeper === 'string' ? data.housekeeper : '',
                         inspector: typeof data.inspector === 'string' ? data.inspector : '',
@@ -937,11 +1098,19 @@ function App() {
                         month: typeof data.month === 'string' ? data.month : getMonthFromDate(data.date),
                         time: data.time,
                         note: typeof data.note === 'string' ? data.note : '',
+                        ...(parsedGovAnswers ? { answers: parsedGovAnswers } : {}),
+                        ...(typeof parsedGovConformity === 'number' ? { conformityPercent: parsedGovConformity } : {}),
                     })
                 })
 
                 nextRecords.sort((a, b) => b.id - a.id)
-                nextQualityRecords.sort((a, b) => b.id - a.id)
+                nextQualityRecords.sort((a, b) => {
+                    const dateCmp = b.date.localeCompare(a.date)
+                    if (dateCmp !== 0) return dateCmp
+                    const timeCmp = b.time.localeCompare(a.time)
+                    if (timeCmp !== 0) return timeCmp
+                    return b.id - a.id
+                })
                 nextQualitySchedules.sort((a, b) => a.date.localeCompare(b.date))
 
                 setRecords(nextRecords)
@@ -1149,6 +1318,104 @@ function App() {
         setEditDate(value)
     }
 
+    const handleSetGovAnswer = (itemId: string, answer: GovernanceAnswer) => {
+        const nextAnswer: GovernanceAnswer | undefined =
+            govAnswers[itemId] === answer ? undefined : answer
+        const nextAnswers = { ...govAnswers, [itemId]: nextAnswer }
+        setGovAnswers(nextAnswers)
+
+        const prevNcCount = govFormSummary.nonConformeCount
+        const nextEval = evaluateGovernanceAnswers(nextAnswers)
+        if (nextEval.nonConformeCount > 0) {
+            setStatus('Retrabalho')
+        } else if (prevNcCount > 0 && nextEval.nonConformeCount === 0) {
+            setStatus('Conforme')
+        }
+    }
+
+    const handleMarkAllGovConforme = () => {
+        const allMarkedNoNc =
+            govFormSummary.answeredCount === govFormSummary.totalItems &&
+            govFormSummary.nonConformeCount === 0
+
+        if (allMarkedNoNc) {
+            setGovAnswers(buildEmptyGovernanceAnswers())
+            setStatus('Conforme')
+            pushNotification('Todas as marcações do checklist foram desmarcadas.', 'info')
+            return
+        }
+
+        const normalizedUh = normalizeUhCode(uh)
+        const firstFloor = isFirstFloorUh(normalizedUh)
+        setGovAnswers(buildAllConformeGovernanceAnswers(normalizedUh))
+        setStatus('Conforme')
+        pushNotification(
+            firstFloor
+                ? `Todos os ${ALL_GOVERNANCE_ITEMS.length} itens marcados como Conforme (C).`
+                : 'Itens aplicáveis marcados como C (itens do 1° andar marcados como NA).',
+            'info',
+        )
+    }
+
+    const handleMarkFirstFloorNA = (target: 'new' | 'edit') => {
+        if (target === 'new') {
+            const nextAnswers = { ...govAnswers }
+            ALL_GOVERNANCE_ITEMS.forEach((item) => {
+                if (item.onlyFirstFloor) {
+                    nextAnswers[item.id] = 'NA'
+                }
+            })
+            setGovAnswers(nextAnswers)
+            const nextEval = evaluateGovernanceAnswers(nextAnswers)
+            if (govFormSummary.nonConformeCount > 0 && nextEval.nonConformeCount === 0) {
+                setStatus('Conforme')
+            }
+            return
+        }
+
+        const nextEditAnswers = { ...editGovAnswers }
+        ALL_GOVERNANCE_ITEMS.forEach((item) => {
+            if (item.onlyFirstFloor) {
+                nextEditAnswers[item.id] = 'NA'
+            }
+        })
+        setEditGovAnswers(nextEditAnswers)
+        const nextEval = evaluateGovernanceAnswers(nextEditAnswers)
+        if (editGovSummary.nonConformeCount > 0 && nextEval.nonConformeCount === 0) {
+            setEditStatus('Conforme')
+        }
+    }
+
+    const handleEditSetGovAnswer = (itemId: string, answer: GovernanceAnswer) => {
+        const nextAnswer: GovernanceAnswer | undefined =
+            editGovAnswers[itemId] === answer ? undefined : answer
+        const nextAnswers = { ...editGovAnswers, [itemId]: nextAnswer }
+        setEditGovAnswers(nextAnswers)
+
+        const prevNcCount = editGovSummary.nonConformeCount
+        const nextEval = evaluateGovernanceAnswers(nextAnswers)
+        if (nextEval.nonConformeCount > 0) {
+            setEditStatus('Retrabalho')
+        } else if (prevNcCount > 0 && nextEval.nonConformeCount === 0) {
+            setEditStatus('Conforme')
+        }
+    }
+
+    const handleMarkAllEditGovConforme = () => {
+        const allMarkedNoNc =
+            editGovSummary.answeredCount === editGovSummary.totalItems &&
+            editGovSummary.nonConformeCount === 0
+
+        if (allMarkedNoNc) {
+            setEditGovAnswers(buildEmptyGovernanceAnswers())
+            setEditStatus('Conforme')
+            return
+        }
+
+        setEditGovAnswers(buildAllConformeGovernanceAnswers(normalizeUhCode(editUh)))
+        setEditStatus('Conforme')
+    }
+
     const handleRegister = async (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault()
 
@@ -1157,8 +1424,18 @@ function App() {
             return
         }
 
-        if (!uh || !housekeeper.trim() || !inspector.trim() || !date || !time) {
+        const normalizedUh = normalizeUhCode(uh)
+        if (!normalizedUh || !housekeeper.trim() || !inspector.trim() || !date || !time) {
             pushNotification('Preencha UH, camareira, inspetor, data e hora para salvar.', 'aviso')
+            return
+        }
+
+        const missingItems = ALL_GOVERNANCE_ITEMS.filter((item) => !govAnswers[item.id])
+        if (missingItems.length > 0) {
+            pushNotification(
+                `Avalie todos os itens do checklist antes de salvar (${missingItems.length} pendente${missingItems.length > 1 ? 's' : ''}).`,
+                'aviso',
+            )
             return
         }
 
@@ -1166,6 +1443,14 @@ function App() {
             pushNotification('Faça login novamente para registrar inspeções.', 'aviso')
             return
         }
+
+        const completeAnswers: Record<string, GovernanceAnswer> = {}
+        ALL_GOVERNANCE_ITEMS.forEach((item) => {
+            completeAnswers[item.id] = govAnswers[item.id] ?? 'NA'
+        })
+        const evaluation = evaluateGovernanceAnswers(completeAnswers)
+        const finalStatus: InspectionStatus =
+            evaluation.nonConformeCount > 0 ? 'Retrabalho' : status
 
         setIsSavingNewRecord(true)
 
@@ -1180,21 +1465,27 @@ function App() {
             housekeeper: housekeeper.trim(),
             hotel: selectedHotel ?? 'praia',
             inspector: inspector.trim(),
-            uh,
-            status,
+            uh: normalizedUh,
+            status: finalStatus,
             date,
             month: getMonthFromDate(date),
             time,
             note: note.trim(),
+            answers: completeAnswers,
+            conformityPercent: evaluation.conformityPercent,
         }
 
         try {
             await addDoc(collection(db, 'inspections'), newRecord)
+            const now = getNowValues()
             setStatus('Conforme')
             setHousekeeper('')
             setInspector('')
+            setDate(now.date)
+            setTime(now.time)
             setNote('')
-            pushNotification('Inspeção registrada com sucesso.', 'sucesso')
+            setGovAnswers(buildEmptyGovernanceAnswers())
+            pushNotification(`Inspeção da UH ${normalizedUh} registrada com sucesso.`, 'sucesso')
         } catch (error) {
             pushNotification(getFirebaseErrorMessage(error, 'Falha ao salvar no Firebase. Tente novamente.'), 'aviso')
         } finally {
@@ -1211,9 +1502,22 @@ function App() {
         setEditInspector(record.inspector)
         setEditStatus(record.status)
         setEditReworkDone(Boolean(record.reworkDone))
+        setEditReworkClosingNote(record.reworkClosingNote ?? '')
         setEditDate(record.date)
         setEditTime(record.time)
         setEditNote(record.note)
+
+        if (hasGovernanceChecklist(record.answers)) {
+            const merged: Record<string, GovernanceAnswer | undefined> = {}
+            ALL_GOVERNANCE_ITEMS.forEach((item) => {
+                merged[item.id] = record.answers?.[item.id] ?? 'NA'
+            })
+            setEditGovAnswers(merged)
+            setEditHasChecklist(true)
+        } else {
+            setEditGovAnswers(buildEmptyGovernanceAnswers())
+            setEditHasChecklist(false)
+        }
     }
 
     const closeEditModal = () => {
@@ -1221,6 +1525,9 @@ function App() {
         setEditingRecordId(null)
         setEditRecordAudit(null)
         setEditReworkDone(false)
+        setEditReworkClosingNote('')
+        setEditHasChecklist(false)
+        setEditGovAnswers(buildEmptyGovernanceAnswers())
     }
 
     const handleEditSave = async (event: FormEvent<HTMLFormElement>) => {
@@ -1235,9 +1542,35 @@ function App() {
             return
         }
 
-        if (!editUh || !editHousekeeper.trim() || !editInspector.trim() || !editDate || !editTime) {
+        const normalizedEditUh = normalizeUhCode(editUh)
+        if (!normalizedEditUh || !editHousekeeper.trim() || !editInspector.trim() || !editDate || !editTime) {
             pushNotification('Preencha UH, camareira, inspetor, data e hora para atualizar.', 'aviso')
             return
+        }
+
+        let completeEditAnswers: Record<string, GovernanceAnswer> | undefined
+        let nextConformityPercent: number | undefined
+        let finalEditStatus: InspectionStatus = editStatus
+
+        if (editHasChecklist) {
+            const missingItems = ALL_GOVERNANCE_ITEMS.filter((item) => !editGovAnswers[item.id])
+            if (missingItems.length > 0) {
+                pushNotification(
+                    `Avalie todos os itens do checklist antes de salvar (${missingItems.length} pendente${missingItems.length > 1 ? 's' : ''}).`,
+                    'aviso',
+                )
+                return
+            }
+
+            completeEditAnswers = {}
+            ALL_GOVERNANCE_ITEMS.forEach((item) => {
+                completeEditAnswers![item.id] = editGovAnswers[item.id] ?? 'NA'
+            })
+            const evaluation = evaluateGovernanceAnswers(completeEditAnswers)
+            nextConformityPercent = evaluation.conformityPercent
+            if (evaluation.nonConformeCount > 0) {
+                finalEditStatus = 'Retrabalho'
+            }
         }
 
         const recordToUpdate = records.find((record) => record.id === editingRecordId)
@@ -1246,36 +1579,67 @@ function App() {
             return
         }
 
+        const nowIso = new Date().toISOString()
+        const nextReworkDone = finalEditStatus === 'Retrabalho' ? editReworkDone : false
+        const nextReworkCompletedAt =
+            finalEditStatus === 'Retrabalho' && editReworkDone
+                ? recordToUpdate.reworkDone
+                    ? recordToUpdate.reworkCompletedAt ?? nowIso
+                    : nowIso
+                : null
+        const nextReworkCompletedByEmail =
+            finalEditStatus === 'Retrabalho' && editReworkDone
+                ? recordToUpdate.reworkDone
+                    ? recordToUpdate.reworkCompletedByEmail ?? currentUser?.email ?? ''
+                    : currentUser?.email ?? ''
+                : ''
+
+        const wasPendingRework = recordToUpdate.status === 'Retrabalho' && !recordToUpdate.reworkDone
+        const isCompletingReinspection =
+            wasPendingRework &&
+            ((finalEditStatus === 'Retrabalho' && editReworkDone) || finalEditStatus === 'Conforme')
+
+        const editPayload = {
+            uh: normalizedEditUh,
+            housekeeper: editHousekeeper.trim(),
+            inspector: editInspector.trim(),
+            status: finalEditStatus,
+            reworkDone: nextReworkDone,
+            reworkCompletedAt: nextReworkCompletedAt,
+            reworkCompletedByEmail: nextReworkCompletedByEmail,
+            date: editDate,
+            month: getMonthFromDate(editDate),
+            time: editTime,
+            note: editNote.trim(),
+            ...(completeEditAnswers
+                ? {
+                      answers: completeEditAnswers,
+                      conformityPercent: nextConformityPercent,
+                  }
+                : {}),
+        }
+
+        if (isCompletingReinspection) {
+            setGovClosingModal({
+                mode: 'edit-save',
+                record: recordToUpdate,
+                payload: editPayload,
+                note: editReworkClosingNote,
+            })
+            return
+        }
+
+        const nextReworkClosingNote =
+            nextReworkDone || (finalEditStatus === 'Conforme' && Boolean(recordToUpdate.reworkClosingNote))
+                ? editReworkClosingNote.trim()
+                : ''
+
         setIsSavingEdit(true)
 
         try {
-            const nowIso = new Date().toISOString()
-            const nextReworkDone = editStatus === 'Retrabalho' ? editReworkDone : false
-            const nextReworkCompletedAt =
-                editStatus === 'Retrabalho' && editReworkDone
-                    ? recordToUpdate.reworkDone
-                        ? recordToUpdate.reworkCompletedAt ?? nowIso
-                        : nowIso
-                    : null
-            const nextReworkCompletedByEmail =
-                editStatus === 'Retrabalho' && editReworkDone
-                    ? recordToUpdate.reworkDone
-                        ? recordToUpdate.reworkCompletedByEmail ?? currentUser?.email ?? ''
-                        : currentUser?.email ?? ''
-                    : ''
-
             await updateDoc(doc(db, 'inspections', recordToUpdate.firestoreId), {
-                uh: editUh,
-                housekeeper: editHousekeeper.trim(),
-                inspector: editInspector.trim(),
-                status: editStatus,
-                reworkDone: nextReworkDone,
-                reworkCompletedAt: nextReworkCompletedAt,
-                reworkCompletedByEmail: nextReworkCompletedByEmail,
-                date: editDate,
-                month: getMonthFromDate(editDate),
-                time: editTime,
-                note: editNote.trim(),
+                ...editPayload,
+                reworkClosingNote: nextReworkClosingNote,
                 updatedAt: new Date().toISOString(),
                 updatedByEmail: currentUser?.email ?? '',
             })
@@ -1289,24 +1653,64 @@ function App() {
         }
     }
 
-    const handleMarkReworkDone = async (record: InspectionRecord) => {
+    const requestMarkReworkDone = (record: InspectionRecord) => {
         if (!db || !record.firestoreId) {
             pushNotification('Registro de retrabalho sem referência para atualização.', 'aviso')
             return
         }
 
-        try {
-            await updateDoc(doc(db, 'inspections', record.firestoreId), {
-                reworkDone: true,
-                reworkCompletedAt: new Date().toISOString(),
-                reworkCompletedByEmail: currentUser?.email ?? '',
-                updatedAt: new Date().toISOString(),
-                updatedByEmail: currentUser?.email ?? '',
-            })
+        setGovClosingModal({
+            mode: 'mark-done',
+            record,
+            note: record.reworkClosingNote ?? '',
+        })
+    }
 
-            pushNotification(`UH ${record.uh} marcada como retrabalho executado.`, 'sucesso')
+    const handleConfirmGovClosing = async () => {
+        if (!govClosingModal) return
+
+        const { record } = govClosingModal
+        if (!db || !record.firestoreId) {
+            pushNotification('Registro de retrabalho sem referência para atualização.', 'aviso')
+            return
+        }
+
+        const trimmedClosingNote = govClosingModal.note.trim()
+        const nowIso = new Date().toISOString()
+        const userEmail = currentUser?.email ?? ''
+
+        setIsSavingGovClosing(true)
+        try {
+            if (govClosingModal.mode === 'mark-done') {
+                await updateDoc(doc(db, 'inspections', record.firestoreId), {
+                    reworkDone: true,
+                    reworkCompletedAt: nowIso,
+                    reworkCompletedByEmail: userEmail,
+                    reworkClosingNote: trimmedClosingNote,
+                    updatedAt: nowIso,
+                    updatedByEmail: userEmail,
+                })
+                setGovClosingModal(null)
+                pushNotification(`Reinspeção da UH ${record.uh} concluída com sucesso.`, 'sucesso')
+            } else {
+                const { payload } = govClosingModal
+                await updateDoc(doc(db, 'inspections', record.firestoreId), {
+                    ...payload,
+                    reworkClosingNote: trimmedClosingNote,
+                    updatedAt: nowIso,
+                    updatedByEmail: userEmail,
+                })
+                setGovClosingModal(null)
+                closeEditModal()
+                pushNotification(`Reinspeção da UH ${payload.uh} salva com sucesso.`, 'sucesso')
+            }
         } catch (error) {
-            pushNotification(getFirebaseErrorMessage(error, 'Não foi possível concluir o retrabalho.'), 'aviso')
+            pushNotification(
+                getFirebaseErrorMessage(error, 'Não foi possível concluir o fechamento da reinspeção.'),
+                'aviso',
+            )
+        } finally {
+            setIsSavingGovClosing(false)
         }
     }
 
@@ -1410,6 +1814,7 @@ function App() {
         record: QualityInspectionRecord,
         nonConformityId: string,
         nextStatus: QualityReinspectionStatus,
+        closingNote?: string,
     ) => {
         if (!db || !record.firestoreId) {
             pushNotification('Registro da qualidade sem referência para atualização.', 'aviso')
@@ -1428,6 +1833,8 @@ function App() {
                     reinspectionStatus: nextStatus,
                     reinspectedAt: nextStatus === 'OK' ? nowIso : undefined,
                     reinspectedByEmail: nextStatus === 'OK' ? userEmail : undefined,
+                    reinspectionClosingNote:
+                        nextStatus === 'OK' ? closingNote?.trim() || undefined : undefined,
                 },
                 nowIso,
                 userEmail,
@@ -1891,21 +2298,54 @@ function App() {
         setIsSidebarOpen(false)
     }
 
+    const openGovChecklistDetail = (record: InspectionRecord) => {
+        setGovDetailRecordKey(record.firestoreId ?? String(record.id))
+        setActiveModule('governance')
+        setWorkspaceView('inspections')
+        setInspectionSection('checklist-detail')
+        window.scrollTo({ top: 0, behavior: 'smooth' })
+    }
+
     const exportConformes = viewedRecords.filter((record) => record.status === 'Conforme').length
     const exportRetrabalho = viewedRecords.length - exportConformes
     const exportRetrabalhoPendente = viewedRecords.filter((record) => isReworkPending(record)).length
+    const exportHasAnyChecklist = viewedRecords.some((record) => hasGovernanceChecklist(record.answers))
 
-    const exportRows = viewedRecords.map((item) => ({
-        Unidade: item.hotel === 'express' ? 'Pajuçara Express' : 'Pajuçara Praia Hotel',
-        UH: item.uh,
-        Camareira: item.housekeeper,
-        Inspetor: item.inspector,
-        Status: item.status,
-        'Execução do retrabalho': item.status !== 'Retrabalho' ? '-' : item.reworkDone ? 'Executado' : 'Pendente',
-        Data: formatDateBR(item.date),
-        Hora: item.time,
-        Observacao: item.note,
-    }))
+    const exportRows = viewedRecords.map((item) => {
+        const withChecklist = hasGovernanceChecklist(item.answers)
+        const counts = withChecklist ? evaluateGovernanceAnswers(item.answers!) : null
+        const ncLabels = withChecklist
+            ? ALL_GOVERNANCE_ITEMS.filter((checkItem) => item.answers?.[checkItem.id] === 'NC')
+                  .map((checkItem) => checkItem.label)
+                  .join(' | ')
+            : ''
+
+        const row: Record<string, string | number> = {
+            Unidade: item.hotel === 'express' ? 'Pajuçara Express' : 'Pajuçara Praia Hotel',
+            UH: item.uh,
+            Camareira: item.housekeeper,
+            Inspetor: item.inspector,
+            Status: item.status,
+            'Conformidade (%)': counts ? `${item.conformityPercent ?? counts.conformityPercent}%` : '-',
+            'Itens C': counts ? counts.conformeCount : '-',
+            'Itens NC': counts ? counts.nonConformeCount : '-',
+            'Itens NA': counts ? counts.naCount : '-',
+            'Itens com NC': ncLabels || '-',
+            'Execução do retrabalho': item.status !== 'Retrabalho' ? '-' : item.reworkDone ? 'Executado' : 'Pendente',
+            Data: formatDateBR(item.date),
+            Hora: item.time,
+            Observacao: item.note,
+            'Observação de fechamento': item.reworkClosingNote || '-',
+        }
+
+        if (exportHasAnyChecklist) {
+            ALL_GOVERNANCE_ITEMS.forEach((checkItem, idx) => {
+                row[`Item ${idx + 1}`] = withChecklist ? (item.answers?.[checkItem.id] ?? '-') : '-'
+            })
+        }
+
+        return row
+    })
 
     const handleExportCsv = () => {
         if (!exportRows.length) {
@@ -1945,9 +2385,15 @@ function App() {
                 { wch: 22 },
                 { wch: 22 },
                 { wch: 14 },
+                { wch: 16 },
+                { wch: 9 },
+                { wch: 9 },
+                { wch: 9 },
+                { wch: 42 },
                 { wch: 22 },
                 { wch: 14 },
                 { wch: 8 },
+                { wch: 36 },
                 { wch: 36 },
             ]
 
@@ -2346,7 +2792,13 @@ function App() {
 
                         <button
                             type="button"
-                            className={activeModule === 'governance' && workspaceView === 'inspections' && inspectionSection === 'report' ? 'quick-link active' : 'quick-link'}
+                            className={
+                                activeModule === 'governance' &&
+                                workspaceView === 'inspections' &&
+                                (inspectionSection === 'report' || inspectionSection === 'checklist-detail')
+                                    ? 'quick-link active'
+                                    : 'quick-link'
+                            }
                             onClick={navigateToInspectionReport}
                         >
                             <span className="quick-link-icon" aria-hidden="true">
@@ -2559,7 +3011,13 @@ function App() {
                             </button>
                             <button
                                 type="button"
-                                className={workspaceView === 'inspections' && inspectionSection === 'report' && !isPendingTabActive ? 'braver-tab active' : 'braver-tab'}
+                                className={
+                                    workspaceView === 'inspections' &&
+                                    (inspectionSection === 'report' || inspectionSection === 'checklist-detail') &&
+                                    !isPendingTabActive
+                                        ? 'braver-tab active'
+                                        : 'braver-tab'
+                                }
                                 onClick={() => {
                                     clearViewFilters()
                                     navigateToInspectionReport()
@@ -2664,7 +3122,9 @@ function App() {
                                 ? 'view-overview'
                                 : inspectionSection === 'report'
                                     ? 'view-inspections-report'
-                                    : 'view-inspections-register'
+                                    : inspectionSection === 'checklist-detail'
+                                        ? 'view-quality-detail'
+                                        : 'view-inspections-register'
                     }`}
                 >
                 {activeModule === 'quality' ? (
@@ -2806,35 +3266,90 @@ function App() {
                                 )}
                             </article>
                         </section>
+
+                        {dashboardAnalytics.checklistRecordsCount > 0 ? (
+                            <article className="insight-card">
+                                <div className="insight-head">
+                                    <h3>Conformidade por categoria (Checklist)</h3>
+                                    <span>
+                                        5 pilares · {dashboardAnalytics.checklistRecordsCount}{' '}
+                                        {dashboardAnalytics.checklistRecordsCount === 1 ? 'inspeção' : 'inspeções'}
+                                    </span>
+                                </div>
+                                <div className="quality-category-bars">
+                                    {dashboardAnalytics.categoryBreakdown.map((cat) => (
+                                        <div key={cat.id} className="quality-cat-bar-row">
+                                            <div className="quality-cat-bar-head">
+                                                <strong>{cat.title}</strong>
+                                                <span>
+                                                    {cat.applicable > 0 ? `${cat.percent}%` : 'Sem dados'}
+                                                    {cat.ncCount > 0 ? (
+                                                        <em className="quality-nc-inline"> · {cat.ncCount} NC</em>
+                                                    ) : null}
+                                                </span>
+                                            </div>
+                                            <div className="progress-bar-container">
+                                                <div
+                                                    className={`progress-fill ${cat.ncCount > 0 && cat.percent < 85 ? 'warn' : ''}`}
+                                                    style={{
+                                                        width: `${cat.applicable > 0 ? cat.percent : 0}%`,
+                                                    }}
+                                                />
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            </article>
+                        ) : null}
                     </>
                 ) : null}
 
                 {activeModule === 'governance' && workspaceView === 'inspections' && inspectionSection === 'register' ? (
-                <section className="panel form-panel">
-                    <div className="panel-header">
-                        <span className="icon" aria-hidden="true">
-                            <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                                <path d="M7 3.75H14.25L18.5 8V20.25H7V3.75Z" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-                                <path d="M14 3.75V8H18.25" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-                                <path d="M9.5 12H15.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-                                <path d="M9.5 15.5H15.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-                            </svg>
-                        </span>
-                        <h2>Registrar Inspeção</h2>
+                <section className="panel form-panel quality-form-panel">
+                    <div className="panel-header quality-form-header">
+                        <div className="quality-form-header-left">
+                            <span className="icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M9 11l3 3L22 4" />
+                                    <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+                                </svg>
+                            </span>
+                            <div>
+                                <h2>Checklist de Inspeção da Governança</h2>
+                                <p className="quality-criteria-legend">
+                                    Critérios: <strong>C</strong> = Conforme · <strong>NC</strong> = Não Conforme · <strong>NA</strong> = Não se Aplica
+                                </p>
+                            </div>
+                        </div>
+                        <div className="quality-header-right">
+                            <span className="badge-count">
+                                {govFormSummary.answeredCount}/{govFormSummary.totalItems} avaliados
+                            </span>
+                            <button
+                                type="button"
+                                className="ghost-btn quality-mark-all-btn"
+                                onClick={handleMarkAllGovConforme}
+                            >
+                                {govFormSummary.answeredCount === govFormSummary.totalItems &&
+                                govFormSummary.nonConformeCount === 0
+                                    ? 'Desmarcar todos'
+                                    : 'Marcar todos como C'}
+                            </button>
+                        </div>
                     </div>
-                    <form onSubmit={handleRegister} className="inspection-form">
-                        <label>
-                            UH
-                            <select value={uh} onChange={(event) => setUh(event.target.value)} required>
-                                {rooms.map((room) => (
-                                    <option key={room} value={room}>
-                                        UH {room}
-                                    </option>
-                                ))}
-                            </select>
-                        </label>
+                    <form onSubmit={handleRegister} className="inspection-form quality-inspection-form">
+                        <div className="gov-meta-grid">
+                            <div className="quality-uh-field">
+                                <label htmlFor="gov-uh-input">UH</label>
+                                <UhCombobox
+                                    id="gov-uh-input"
+                                    value={uh}
+                                    rooms={rooms}
+                                    onChange={setUh}
+                                    required
+                                />
+                            </div>
 
-                        <div className="two-columns">
                             <label>
                                 Camareira
                                 <input
@@ -2856,26 +3371,7 @@ function App() {
                                     required
                                 />
                             </label>
-                        </div>
 
-                        <div className="status-group" role="radiogroup" aria-label="Status da inspeção">
-                            <button
-                                type="button"
-                                className={status === 'Conforme' ? 'status-btn active conforme' : 'status-btn conforme'}
-                                onClick={() => setStatus('Conforme')}
-                            >
-                                Conforme
-                            </button>
-                            <button
-                                type="button"
-                                className={status === 'Retrabalho' ? 'status-btn active retrabalho' : 'status-btn retrabalho'}
-                                onClick={() => setStatus('Retrabalho')}
-                            >
-                                Retrabalho
-                            </button>
-                        </div>
-
-                        <div className="three-columns">
                             <label>
                                 Data
                                 <input
@@ -2897,17 +3393,143 @@ function App() {
                             </label>
                         </div>
 
+                        <div className="quality-checklist-groups">
+                            {GOVERNANCE_CHECKLIST_CATEGORIES.map((category) => (
+                                <div key={category.id} className="quality-category-card">
+                                    <div className="quality-category-head">
+                                        <h3>{category.title}</h3>
+                                        {category.id === 'primeiro-andar' ? (
+                                            <button
+                                                type="button"
+                                                className="ghost-btn gov-na-shortcut-btn"
+                                                onClick={() => handleMarkFirstFloorNA('new')}
+                                                title="Marcar itens exclusivos do 1° andar como Não se Aplica (NA)"
+                                            >
+                                                Marcar como NA
+                                            </button>
+                                        ) : null}
+                                    </div>
+
+                                    <div className="quality-items-list">
+                                        {category.items.map((item) => {
+                                            const currentAnswer = govAnswers[item.id]
+                                            return (
+                                                <div
+                                                    key={item.id}
+                                                    className={`quality-item-row ${
+                                                        currentAnswer === 'NC'
+                                                            ? 'is-nc'
+                                                            : currentAnswer === 'C'
+                                                                ? 'is-c'
+                                                                : ''
+                                                    }`}
+                                                >
+                                                    <p className="quality-item-label">{item.label}</p>
+                                                    <div
+                                                        className="quality-answer-group"
+                                                        role="group"
+                                                        aria-label={item.label}
+                                                    >
+                                                        {(['C', 'NC', 'NA'] as GovernanceAnswer[]).map((option) => (
+                                                            <button
+                                                                key={option}
+                                                                type="button"
+                                                                aria-pressed={currentAnswer === option}
+                                                                title={
+                                                                    currentAnswer === option
+                                                                        ? `Desmarcar ${option}`
+                                                                        : `Marcar ${option}`
+                                                                }
+                                                                className={`quality-ans-btn ans-${option.toLowerCase()} ${
+                                                                    currentAnswer === option ? 'active' : ''
+                                                                }`}
+                                                                onClick={() => handleSetGovAnswer(item.id, option)}
+                                                            >
+                                                                {option}
+                                                            </button>
+                                                        ))}
+                                                    </div>
+                                                </div>
+                                            )
+                                        })}
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+
+                        <div className="quality-live-summary">
+                            <div className="quality-live-metrics">
+                                <span className="q-pill q-c">C: {govFormSummary.conformeCount}</span>
+                                <span className="q-pill q-nc">NC: {govFormSummary.nonConformeCount}</span>
+                                <span className="q-pill q-na">NA: {govFormSummary.naCount}</span>
+                                <span className="q-pill q-score">
+                                    Conformidade: {govFormSummary.conformityPercent}%
+                                </span>
+                            </div>
+                            <span
+                                className={
+                                    (govFormSummary.nonConformeCount > 0 ? 'Retrabalho' : status) === 'Conforme'
+                                        ? 'status-conforme'
+                                        : 'status-retrabalho'
+                                }
+                            >
+                                {govFormSummary.nonConformeCount > 0 ? 'Retrabalho' : status}
+                            </span>
+                        </div>
+
+                        {govNcItems.length > 0 ? (
+                            <div className="gov-nc-callout" role="status">
+                                <strong>
+                                    {govNcItems.length}{' '}
+                                    {govNcItems.length === 1
+                                        ? 'item marcado como Não Conforme (NC):'
+                                        : 'itens marcados como Não Conforme (NC):'}
+                                </strong>
+                                <ul>
+                                    {govNcItems.map((item) => (
+                                        <li key={item.id}>{item.label}</li>
+                                    ))}
+                                </ul>
+                            </div>
+                        ) : null}
+
+                        <div className="status-group" role="radiogroup" aria-label="Status da inspeção">
+                            <button
+                                type="button"
+                                className={status === 'Conforme' && govFormSummary.nonConformeCount === 0 ? 'status-btn active conforme' : 'status-btn conforme'}
+                                onClick={() => {
+                                    if (govFormSummary.nonConformeCount > 0) {
+                                        pushNotification(
+                                            'Há itens marcados como NC no checklist; o status permanece em Retrabalho.',
+                                            'aviso',
+                                        )
+                                        return
+                                    }
+                                    setStatus('Conforme')
+                                }}
+                            >
+                                Conforme
+                            </button>
+                            <button
+                                type="button"
+                                className={status === 'Retrabalho' || govFormSummary.nonConformeCount > 0 ? 'status-btn active retrabalho' : 'status-btn retrabalho'}
+                                onClick={() => setStatus('Retrabalho')}
+                            >
+                                Retrabalho
+                            </button>
+                        </div>
+
                         <label>
                             Observação
                             <textarea
                                 value={note}
                                 onChange={(event) => setNote(event.target.value)}
-                                placeholder="Descreva detalhes ou irregularidades..."
+                                placeholder="Descreva detalhes ou irregularidades encontradas no checklist..."
                                 rows={3}
                             />
                         </label>
 
-                        <button type="submit" className={isSavingNewRecord ? 'save-btn is-saving' : 'save-btn'}>
+                        <button type="submit" className={isSavingNewRecord ? 'save-btn is-saving' : 'save-btn'} disabled={isSavingNewRecord}>
                             {isSavingNewRecord ? 'Salvando...' : 'Salvar inspeção'}
                         </button>
                     </form>
@@ -3113,80 +3735,334 @@ function App() {
                                 <p>Nenhuma inspeção encontrada com os filtros atuais.</p>
                             </div>
                         ) : (
-                            viewedRecords.map((record) => (
-                                <article
-                                    key={record.firestoreId ?? record.id}
-                                    className={`record-card ${isReworkPending(record) ? 'rework-pending-card' : ''} ${record.status === 'Retrabalho' && record.reworkDone ? 'rework-done-card' : ''}`}
-                                    role="listitem"
-                                >
-                                    <div className="record-top">
-                                        <strong>UH {record.uh}</strong>
-                                        <div className="record-top-badges">
-                                            <span className={getStatusClassName(record.status)}>{record.status}</span>
-                                            {record.status === 'Retrabalho' ? (
-                                                <span className={record.reworkDone ? 'rework-state-badge done' : 'rework-state-badge pending'}>
-                                                    {record.reworkDone ? 'Executado' : 'Pendente'}
-                                                </span>
-                                            ) : null}
-                                        </div>
-                                    </div>
-                                    {record.status === 'Retrabalho' ? (
-                                        <div className={record.reworkDone ? 'rework-alert done' : 'rework-alert pending'}>
-                                            <span className="rework-alert-dot" aria-hidden="true" />
-                                            <div>
-                                                <strong>{record.reworkDone ? 'Retrabalho concluído' : 'Retrabalho aguardando execução'}</strong>
-                                                <span>
-                                                    {record.reworkDone
-                                                        ? `Finalizado em ${formatDateTimeBR(record.reworkCompletedAt)}${record.reworkCompletedByEmail ? ` por ${record.reworkCompletedByEmail}` : ''}`
-                                                        : 'Deixe esta UH em atenção até a camareira concluir a correção.'}
-                                                </span>
+                            viewedRecords.map((record) => {
+                                const withChecklist = hasGovernanceChecklist(record.answers)
+                                const checklistCounts = withChecklist
+                                    ? evaluateGovernanceAnswers(record.answers!)
+                                    : null
+                                const conformityPct =
+                                    withChecklist
+                                        ? (record.conformityPercent ?? checklistCounts?.conformityPercent ?? 100)
+                                        : null
+
+                                return (
+                                    <article
+                                        key={record.firestoreId ?? record.id}
+                                        className={`record-card ${isReworkPending(record) ? 'rework-pending-card' : ''} ${record.status === 'Retrabalho' && record.reworkDone ? 'rework-done-card' : ''}`}
+                                        role="listitem"
+                                    >
+                                        <div className="record-top">
+                                            <div className="quality-card-title-wrap">
+                                                <strong>UH {record.uh}</strong>
+                                                {conformityPct !== null ? (
+                                                    <span className="quality-score-badge">
+                                                        {conformityPct}%
+                                                    </span>
+                                                ) : null}
+                                            </div>
+                                            <div className="record-top-badges">
+                                                <span className={getStatusClassName(record.status)}>{record.status}</span>
+                                                {record.status === 'Retrabalho' ? (
+                                                    <span className={record.reworkDone ? 'rework-state-badge done' : 'rework-state-badge pending'}>
+                                                        {record.reworkDone ? 'Executado' : 'Pendente'}
+                                                    </span>
+                                                ) : null}
                                             </div>
                                         </div>
-                                    ) : null}
-                                    <p>
-                                        <b>Camareira:</b> {record.housekeeper || 'Não informado'}
-                                    </p>
-                                    <p>
-                                        <b>Inspetor(a):</b> {record.inspector || 'Não informado'}
-                                    </p>
-                                    <p>
-                                        <b>Data:</b> {formatDateBR(record.date)}
-                                    </p>
-                                    <p>
-                                        <b>Hora:</b> {record.time}
-                                    </p>
-                                    <p>
-                                        <b>Observação:</b> {record.note || 'Sem observação'}
-                                    </p>
-                                    <div className="card-actions">
-                                        {isReworkPending(record) ? (
+                                        {record.status === 'Retrabalho' ? (
+                                            <div className={record.reworkDone ? 'rework-alert done' : 'rework-alert pending'}>
+                                                <span className="rework-alert-dot" aria-hidden="true" />
+                                                <div>
+                                                    <strong>{record.reworkDone ? 'Retrabalho concluído' : 'Retrabalho aguardando execução'}</strong>
+                                                    <span>
+                                                        {record.reworkDone
+                                                            ? `Finalizado em ${formatDateTimeBR(record.reworkCompletedAt)}${record.reworkCompletedByEmail ? ` por ${record.reworkCompletedByEmail}` : ''}`
+                                                            : 'Deixe esta UH em atenção até a camareira concluir a correção.'}
+                                                    </span>
+                                                    {record.reworkDone && record.reworkClosingNote ? (
+                                                        <p className="rework-alert-closing-note">
+                                                            <b>Obs. de fechamento:</b> {record.reworkClosingNote}
+                                                        </p>
+                                                    ) : null}
+                                                </div>
+                                            </div>
+                                        ) : record.reworkClosingNote ? (
+                                            <div className="reinspection-closing-note-box">
+                                                <strong>Obs. de fechamento da reinspeção:</strong>
+                                                <span>{record.reworkClosingNote}</span>
+                                            </div>
+                                        ) : null}
+                                        <p>
+                                            <b>Camareira:</b> {record.housekeeper || 'Não informado'}
+                                        </p>
+                                        <p>
+                                            <b>Inspetor(a):</b> {record.inspector || 'Não informado'}
+                                        </p>
+                                        <p>
+                                            <b>Data:</b> {formatDateBR(record.date)}
+                                        </p>
+                                        <p>
+                                            <b>Hora:</b> {record.time}
+                                        </p>
+                                        {checklistCounts ? (
+                                            <p>
+                                                <b>Checklist:</b>{' '}
+                                                <span className="quality-meta-counts">
+                                                    {checklistCounts.conformeCount} C · {checklistCounts.nonConformeCount} NC · {checklistCounts.naCount} NA
+                                                </span>
+                                            </p>
+                                        ) : null}
+                                        <p>
+                                            <b>Observação:</b> {record.note || 'Sem observação'}
+                                        </p>
+                                        {withChecklist && checklistCounts ? (
+                                            <div className="gov-card-checklist-action">
+                                                <button
+                                                    type="button"
+                                                    className={`quality-detail-nav-btn ${
+                                                        checklistCounts.nonConformeCount > 0 ? 'has-nc' : ''
+                                                    }`}
+                                                    onClick={() => openGovChecklistDetail(record)}
+                                                >
+                                                    <span className="quality-detail-nav-left">
+                                                        <svg
+                                                            viewBox="0 0 24 24"
+                                                            fill="none"
+                                                            stroke="currentColor"
+                                                            strokeWidth="1.9"
+                                                            strokeLinecap="round"
+                                                            strokeLinejoin="round"
+                                                            aria-hidden="true"
+                                                        >
+                                                            <path d="M9 11l3 3L22 4" />
+                                                            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+                                                        </svg>
+                                                        <span>Ver checklist completo</span>
+                                                    </span>
+                                                    <span className="quality-detail-nav-right">
+                                                        <span className="quality-detail-nav-meta">
+                                                            {checklistCounts.totalItems} itens
+                                                        </span>
+                                                        <span aria-hidden="true">→</span>
+                                                    </span>
+                                                </button>
+                                            </div>
+                                        ) : null}
+                                        <div className="card-actions">
+                                            {isReworkPending(record) ? (
+                                                <button
+                                                    type="button"
+                                                    className="card-btn highlight"
+                                                    onClick={() => requestMarkReworkDone(record)}
+                                                    disabled={!record.firestoreId}
+                                                >
+                                                    Marcar retrabalho executado
+                                                </button>
+                                            ) : null}
+                                            <button type="button" className="card-btn" onClick={() => handleEditRecord(record)}>
+                                                Editar
+                                            </button>
                                             <button
                                                 type="button"
-                                                className="card-btn highlight"
-                                                onClick={() => handleMarkReworkDone(record)}
+                                                className="card-btn danger"
+                                                onClick={() => requestDeleteRecord(record.firestoreId)}
                                                 disabled={!record.firestoreId}
                                             >
-                                                Marcar retrabalho executado
+                                                Excluir
                                             </button>
-                                        ) : null}
-                                        <button type="button" className="card-btn" onClick={() => handleEditRecord(record)}>
-                                            Editar
-                                        </button>
-                                        <button
-                                            type="button"
-                                            className="card-btn danger"
-                                            onClick={() => requestDeleteRecord(record.firestoreId)}
-                                            disabled={!record.firestoreId}
-                                        >
-                                            Excluir
-                                        </button>
-                                    </div>
-                                </article>
-                            ))
+                                        </div>
+                                    </article>
+                                )
+                            })
                         )}
                     </div>
                 </section>
                 ) : null}
+
+                {activeModule === 'governance' &&
+                workspaceView === 'inspections' &&
+                inspectionSection === 'checklist-detail' &&
+                activeGovDetailRecord &&
+                hasGovernanceChecklist(activeGovDetailRecord.answers) ? (() => {
+                    const detailCounts = evaluateGovernanceAnswers(activeGovDetailRecord.answers!)
+                    const detailPercent =
+                        activeGovDetailRecord.conformityPercent ?? detailCounts.conformityPercent
+                    const detailPending = isReworkPending(activeGovDetailRecord)
+
+                    return (
+                        <section className="panel quality-detail-panel" aria-label="Checklist completo da inspeção de governança">
+                            <div className="quality-detail-topbar">
+                                <button
+                                    type="button"
+                                    className="ghost-btn quality-back-btn"
+                                    onClick={() => setInspectionSection('report')}
+                                >
+                                    <svg
+                                        viewBox="0 0 24 24"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        strokeWidth="2"
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                        aria-hidden="true"
+                                    >
+                                        <polyline points="15 18 9 12 15 6" />
+                                    </svg>
+                                    <span>Voltar para Relatório</span>
+                                </button>
+
+                                <div className="quality-detail-topbar-actions">
+                                    {detailPending ? (
+                                        <button
+                                            type="button"
+                                            className="ghost-btn quality-switch-page-btn has-pending"
+                                            onClick={() => requestMarkReworkDone(activeGovDetailRecord)}
+                                            disabled={!activeGovDetailRecord.firestoreId}
+                                        >
+                                            <span>Marcar retrabalho executado</span>
+                                        </button>
+                                    ) : null}
+                                    <button
+                                        type="button"
+                                        className="ghost-btn"
+                                        onClick={() => handleEditRecord(activeGovDetailRecord)}
+                                    >
+                                        Editar
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div className="panel-header quality-detail-header">
+                                <div className="quality-form-header-left">
+                                    <span className="icon" aria-hidden="true">
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                                            <path d="M9 11l3 3L22 4" />
+                                            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+                                        </svg>
+                                    </span>
+                                    <div>
+                                        <h2>Checklist de Governança · UH {activeGovDetailRecord.uh}</h2>
+                                        <p className="quality-criteria-legend">
+                                            Inspeção realizada em {formatDateBR(activeGovDetailRecord.date)} às{' '}
+                                            {activeGovDetailRecord.time} · {detailCounts.totalItems} itens avaliados
+                                        </p>
+                                    </div>
+                                </div>
+                                <div className="record-top-badges">
+                                    <span className="quality-score-badge">{detailPercent}%</span>
+                                    <span className={getStatusClassName(activeGovDetailRecord.status)}>
+                                        {activeGovDetailRecord.status}
+                                    </span>
+                                    {activeGovDetailRecord.status === 'Retrabalho' ? (
+                                        <span
+                                            className={
+                                                activeGovDetailRecord.reworkDone
+                                                    ? 'rework-state-badge done'
+                                                    : 'rework-state-badge pending'
+                                            }
+                                        >
+                                            {activeGovDetailRecord.reworkDone ? 'Executado' : 'Pendente'}
+                                        </span>
+                                    ) : null}
+                                </div>
+                            </div>
+
+                            <div className="quality-detail-summary">
+                                <div className="quality-detail-info-grid">
+                                    <div className="quality-detail-info-item">
+                                        <span>Camareira</span>
+                                        <strong>{activeGovDetailRecord.housekeeper || 'Não informado'}</strong>
+                                    </div>
+                                    <div className="quality-detail-info-item">
+                                        <span>Inspetor(a)</span>
+                                        <strong>{activeGovDetailRecord.inspector || 'Não informado'}</strong>
+                                    </div>
+                                    <div className="quality-detail-info-item">
+                                        <span>Data e Hora</span>
+                                        <strong>
+                                            {formatDateBR(activeGovDetailRecord.date)} às {activeGovDetailRecord.time}
+                                        </strong>
+                                    </div>
+                                    <div className="quality-detail-info-item">
+                                        <span>Observação</span>
+                                        <strong>{activeGovDetailRecord.note || 'Sem observação'}</strong>
+                                    </div>
+                                    {activeGovDetailRecord.reworkClosingNote ? (
+                                        <div className="quality-detail-info-item">
+                                            <span>Obs. de fechamento (reinspeção)</span>
+                                            <strong>{activeGovDetailRecord.reworkClosingNote}</strong>
+                                        </div>
+                                    ) : null}
+                                </div>
+
+                                <div className="quality-live-metrics">
+                                    <span className="q-pill q-c">C: {detailCounts.conformeCount}</span>
+                                    <span className="q-pill q-nc">NC: {detailCounts.nonConformeCount}</span>
+                                    <span className="q-pill q-na">NA: {detailCounts.naCount}</span>
+                                    <span className="q-pill q-score">Conformidade: {detailPercent}%</span>
+                                </div>
+                            </div>
+
+                            <div className="quality-detail-categories">
+                                {GOVERNANCE_CHECKLIST_CATEGORIES.map((category) => {
+                                    const catNc = category.items.filter(
+                                        (it) => activeGovDetailRecord.answers?.[it.id] === 'NC',
+                                    ).length
+                                    const catC = category.items.filter(
+                                        (it) => activeGovDetailRecord.answers?.[it.id] === 'C',
+                                    ).length
+                                    const catNa = category.items.filter(
+                                        (it) => activeGovDetailRecord.answers?.[it.id] === 'NA',
+                                    ).length
+
+                                    return (
+                                        <div key={category.id} className="quality-category-card quality-detail-category-card">
+                                            <div className="quality-category-head quality-detail-category-head">
+                                                <h3>{category.title}</h3>
+                                                <span className={`quality-mini-cat ${catNc > 0 ? 'has-nc' : ''}`}>
+                                                    <strong>
+                                                        {catNc > 0
+                                                            ? `${catNc} NC`
+                                                            : catC > 0
+                                                                ? `${catC} C`
+                                                                : `${catNa} NA`}
+                                                    </strong>
+                                                </span>
+                                            </div>
+
+                                            <div className="quality-detail-items-list">
+                                                {category.items.map((item) => {
+                                                    const ans = activeGovDetailRecord.answers?.[item.id] ?? 'NA'
+                                                    const ansFullLabel =
+                                                        ans === 'C'
+                                                            ? 'C · Conforme'
+                                                            : ans === 'NC'
+                                                                ? 'NC · Não Conforme'
+                                                                : 'NA · Não se Aplica'
+                                                    return (
+                                                        <div
+                                                            key={item.id}
+                                                            className={`quality-detail-item-row ${
+                                                                ans === 'NC' ? 'is-nc' : ans === 'C' ? 'is-c' : ''
+                                                            }`}
+                                                        >
+                                                            <p className="quality-detail-item-label">{item.label}</p>
+                                                            <span
+                                                                className={`quality-ans-badge quality-detail-ans-badge ans-${ans.toLowerCase()}`}
+                                                            >
+                                                                {ansFullLabel}
+                                                            </span>
+                                                        </div>
+                                                    )
+                                                })}
+                                            </div>
+                                        </div>
+                                    )
+                                })}
+                            </div>
+                        </section>
+                    )
+                })() : null}
             </main>
 
                 <footer className="app-footer">
@@ -3195,7 +4071,9 @@ function App() {
             </div>
 
             {!(
-                (activeModule === 'governance' && workspaceView === 'inspections' && inspectionSection === 'register') ||
+                (activeModule === 'governance' &&
+                    workspaceView === 'inspections' &&
+                    (inspectionSection === 'register' || inspectionSection === 'checklist-detail')) ||
                 (activeModule === 'quality' &&
                     (qualityView === 'register' ||
                         qualityView === 'checklist-detail' ||
@@ -3236,7 +4114,9 @@ function App() {
                 <button
                     type="button"
                     className={
-                        (activeModule === 'governance' && workspaceView === 'inspections' && inspectionSection === 'report') ||
+                        (activeModule === 'governance' &&
+                            workspaceView === 'inspections' &&
+                            (inspectionSection === 'report' || inspectionSection === 'checklist-detail')) ||
                         (activeModule === 'quality' &&
                             (qualityView === 'report' ||
                                 qualityView === 'checklist-detail' ||
@@ -3315,9 +4195,9 @@ function App() {
 
             {editModalOpen ? (
                 <div className="modal-overlay" role="dialog" aria-modal="true" aria-label="Editar inspeção">
-                    <div className="modal-card zoom-in">
+                    <div className={`modal-card ${editHasChecklist ? 'quality-edit-modal' : ''} zoom-in`}>
                         <div className="modal-header">
-                            <h3>Editar inspeção</h3>
+                            <h3>Editar inspeção{editUh ? ` · UH ${editUh}` : ''}</h3>
                             <button type="button" className="close-modal" onClick={closeEditModal}>
                                 Fechar
                             </button>
@@ -3331,18 +4211,18 @@ function App() {
                                 <p><b>Atualizado por:</b> {editRecordAudit?.updatedByEmail || 'Não informado'}</p>
                             </div>
 
-                            <label>
-                                UH
-                                <select value={editUh} onChange={(event) => setEditUh(event.target.value)} required>
-                                    {rooms.map((room) => (
-                                        <option key={room} value={room}>
-                                            UH {room}
-                                        </option>
-                                    ))}
-                                </select>
-                            </label>
+                            <div className="gov-meta-grid">
+                                <div className="quality-uh-field">
+                                    <label htmlFor="gov-edit-uh-input">UH</label>
+                                    <UhCombobox
+                                        id="gov-edit-uh-input"
+                                        value={editUh}
+                                        rooms={rooms}
+                                        onChange={setEditUh}
+                                        required
+                                    />
+                                </div>
 
-                            <div className="two-columns">
                                 <label>
                                     Camareira
                                     <input
@@ -3364,41 +4244,7 @@ function App() {
                                         required
                                     />
                                 </label>
-                            </div>
 
-                            <div className="status-group" role="radiogroup" aria-label="Status da inspeção">
-                                <button
-                                    type="button"
-                                    className={
-                                        editStatus === 'Conforme' ? 'status-btn active conforme' : 'status-btn conforme'
-                                    }
-                                    onClick={() => setEditStatus('Conforme')}
-                                >
-                                    Conforme
-                                </button>
-                                <button
-                                    type="button"
-                                    className={
-                                        editStatus === 'Retrabalho' ? 'status-btn active retrabalho' : 'status-btn retrabalho'
-                                    }
-                                    onClick={() => setEditStatus('Retrabalho')}
-                                >
-                                    Retrabalho
-                                </button>
-                            </div>
-
-                            {editStatus === 'Retrabalho' ? (
-                                <label className="checkbox-field">
-                                    <input
-                                        type="checkbox"
-                                        checked={editReworkDone}
-                                        onChange={(event) => setEditReworkDone(event.target.checked)}
-                                    />
-                                    <span>Retrabalho realizado</span>
-                                </label>
-                            ) : null}
-
-                            <div className="three-columns">
                                 <label>
                                     Data
                                     <input
@@ -3420,6 +4266,182 @@ function App() {
                                 </label>
                             </div>
 
+                            {editHasChecklist ? (
+                                <>
+                                    <div className="gov-edit-checklist-bar">
+                                        <span className="badge-count">
+                                            Checklist: {editGovSummary.answeredCount}/{editGovSummary.totalItems} avaliados
+                                        </span>
+                                        <button
+                                            type="button"
+                                            className="ghost-btn quality-mark-all-btn"
+                                            onClick={handleMarkAllEditGovConforme}
+                                        >
+                                            {editGovSummary.answeredCount === editGovSummary.totalItems &&
+                                            editGovSummary.nonConformeCount === 0
+                                                ? 'Desmarcar todos'
+                                                : 'Marcar todos como C'}
+                                        </button>
+                                    </div>
+
+                                    <div className="quality-checklist-groups compact">
+                                        {GOVERNANCE_CHECKLIST_CATEGORIES.map((category) => (
+                                            <div key={category.id} className="quality-category-card">
+                                                <div className="quality-category-head">
+                                                    <h3>{category.title}</h3>
+                                                    {category.id === 'primeiro-andar' ? (
+                                                        <button
+                                                            type="button"
+                                                            className="ghost-btn gov-na-shortcut-btn"
+                                                            onClick={() => handleMarkFirstFloorNA('edit')}
+                                                        >
+                                                            Marcar como NA
+                                                        </button>
+                                                    ) : null}
+                                                </div>
+                                                <div className="quality-items-list">
+                                                    {category.items.map((item) => {
+                                                        const currentAnswer = editGovAnswers[item.id]
+                                                        return (
+                                                            <div
+                                                                key={item.id}
+                                                                className={`quality-item-row ${
+                                                                    currentAnswer === 'NC'
+                                                                        ? 'is-nc'
+                                                                        : currentAnswer === 'C'
+                                                                            ? 'is-c'
+                                                                            : ''
+                                                                }`}
+                                                            >
+                                                                <p className="quality-item-label">{item.label}</p>
+                                                                <div
+                                                                    className="quality-answer-group"
+                                                                    role="group"
+                                                                    aria-label={item.label}
+                                                                >
+                                                                    {(['C', 'NC', 'NA'] as GovernanceAnswer[]).map((option) => (
+                                                                        <button
+                                                                            key={option}
+                                                                            type="button"
+                                                                            aria-pressed={currentAnswer === option}
+                                                                            title={
+                                                                                currentAnswer === option
+                                                                                    ? `Desmarcar ${option}`
+                                                                                    : `Marcar ${option}`
+                                                                            }
+                                                                            className={`quality-ans-btn ans-${option.toLowerCase()} ${
+                                                                                currentAnswer === option ? 'active' : ''
+                                                                            }`}
+                                                                            onClick={() =>
+                                                                                handleEditSetGovAnswer(item.id, option)
+                                                                            }
+                                                                        >
+                                                                            {option}
+                                                                        </button>
+                                                                    ))}
+                                                                </div>
+                                                            </div>
+                                                        )
+                                                    })}
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+
+                                    <div className="quality-live-summary">
+                                        <div className="quality-live-metrics">
+                                            <span className="q-pill q-c">C: {editGovSummary.conformeCount}</span>
+                                            <span className="q-pill q-nc">NC: {editGovSummary.nonConformeCount}</span>
+                                            <span className="q-pill q-na">NA: {editGovSummary.naCount}</span>
+                                            <span className="q-pill q-score">
+                                                Conformidade: {editGovSummary.conformityPercent}%
+                                            </span>
+                                        </div>
+                                        <span
+                                            className={
+                                                (editGovSummary.nonConformeCount > 0 ? 'Retrabalho' : editStatus) === 'Conforme'
+                                                    ? 'status-conforme'
+                                                    : 'status-retrabalho'
+                                            }
+                                        >
+                                            {editGovSummary.nonConformeCount > 0 ? 'Retrabalho' : editStatus}
+                                        </span>
+                                    </div>
+
+                                    {editGovNcItems.length > 0 ? (
+                                        <div className="gov-nc-callout" role="status">
+                                            <strong>
+                                                {editGovNcItems.length}{' '}
+                                                {editGovNcItems.length === 1
+                                                    ? 'item marcado como NC:'
+                                                    : 'itens marcados como NC:'}
+                                            </strong>
+                                            <ul>
+                                                {editGovNcItems.map((item) => (
+                                                    <li key={item.id}>{item.label}</li>
+                                                ))}
+                                            </ul>
+                                        </div>
+                                    ) : null}
+                                </>
+                            ) : (
+                                <button
+                                    type="button"
+                                    className="ghost-btn gov-attach-checklist-btn"
+                                    onClick={() => {
+                                        setEditHasChecklist(true)
+                                        setEditGovAnswers(buildAllConformeGovernanceAnswers(normalizeUhCode(editUh)))
+                                    }}
+                                >
+                                    + Preencher checklist de inspeção neste registro
+                                </button>
+                            )}
+
+                            <div className="status-group" role="radiogroup" aria-label="Status da inspeção">
+                                <button
+                                    type="button"
+                                    className={
+                                        editStatus === 'Conforme' && (!editHasChecklist || editGovSummary.nonConformeCount === 0)
+                                            ? 'status-btn active conforme'
+                                            : 'status-btn conforme'
+                                    }
+                                    onClick={() => {
+                                        if (editHasChecklist && editGovSummary.nonConformeCount > 0) {
+                                            pushNotification(
+                                                'Há itens marcados como NC no checklist; o status permanece em Retrabalho.',
+                                                'aviso',
+                                            )
+                                            return
+                                        }
+                                        setEditStatus('Conforme')
+                                    }}
+                                >
+                                    Conforme
+                                </button>
+                                <button
+                                    type="button"
+                                    className={
+                                        editStatus === 'Retrabalho' || (editHasChecklist && editGovSummary.nonConformeCount > 0)
+                                            ? 'status-btn active retrabalho'
+                                            : 'status-btn retrabalho'
+                                    }
+                                    onClick={() => setEditStatus('Retrabalho')}
+                                >
+                                    Retrabalho
+                                </button>
+                            </div>
+
+                            {editStatus === 'Retrabalho' || (editHasChecklist && editGovSummary.nonConformeCount > 0) ? (
+                                <label className="checkbox-field">
+                                    <input
+                                        type="checkbox"
+                                        checked={editReworkDone}
+                                        onChange={(event) => setEditReworkDone(event.target.checked)}
+                                    />
+                                    <span>Retrabalho realizado</span>
+                                </label>
+                            ) : null}
+
                             <label>
                                 Observação
                                 <textarea
@@ -3430,13 +4452,61 @@ function App() {
                                 />
                             </label>
 
-                            <button type="submit" className={isSavingEdit ? 'save-btn is-saving' : 'save-btn'}>
+                            {editRecordAudit?.reworkDone || editRecordAudit?.reworkClosingNote ? (
+                                <label>
+                                    Observação de fechamento da reinspeção
+                                    <textarea
+                                        value={editReworkClosingNote}
+                                        onChange={(event) => setEditReworkClosingNote(event.target.value)}
+                                        placeholder="Ex.: Quarto refeito pela camareira e conferido dentro do padrão..."
+                                        rows={2}
+                                    />
+                                </label>
+                            ) : null}
+
+                            <button type="submit" className={isSavingEdit ? 'save-btn is-saving' : 'save-btn'} disabled={isSavingEdit}>
                                 {isSavingEdit ? 'Atualizando...' : 'Salvar alterações'}
                             </button>
                         </form>
                     </div>
                 </div>
             ) : null}
+
+            {govClosingModal ? (() => {
+                const closingItems: ReinspectionClosingModalItem[] = [
+                    {
+                        id: 'gov-housekeeper',
+                        label: `Camareira: ${govClosingModal.mode === 'edit-save' ? govClosingModal.payload.housekeeper : govClosingModal.record.housekeeper || 'Não informado'}`,
+                        meta: `Inspetor(a): ${govClosingModal.mode === 'edit-save' ? govClosingModal.payload.inspector : govClosingModal.record.inspector || 'Não informado'}`,
+                    },
+                ]
+                return (
+                    <ReinspectionClosingModal
+                        isOpen={true}
+                        moduleLabel="Governança"
+                        uh={
+                            govClosingModal.mode === 'edit-save'
+                                ? govClosingModal.payload.uh
+                                : govClosingModal.record.uh
+                        }
+                        items={closingItems}
+                        originalNote={
+                            govClosingModal.mode === 'edit-save'
+                                ? govClosingModal.payload.note
+                                : govClosingModal.record.note
+                        }
+                        value={govClosingModal.note}
+                        isSaving={isSavingGovClosing}
+                        confirmLabel="Salvar fechamento"
+                        cancelLabel={govClosingModal.mode === 'edit-save' ? 'Voltar' : 'Cancelar'}
+                        onChange={(nextValue) =>
+                            setGovClosingModal((prev) => (prev ? { ...prev, note: nextValue } : null))
+                        }
+                        onConfirm={handleConfirmGovClosing}
+                        onCancel={() => setGovClosingModal(null)}
+                    />
+                )
+            })() : null}
 
             {confirmDialog.isOpen ? (
                 <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={confirmDialogTitle}>

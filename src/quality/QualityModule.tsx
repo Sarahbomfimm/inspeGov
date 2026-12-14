@@ -19,6 +19,10 @@ import {
     type QualitySector,
 } from './qualityChecklist'
 import { QualityCalendar } from './QualityCalendar'
+import {
+    ReinspectionClosingModal,
+    type ReinspectionClosingModalItem,
+} from '../ReinspectionClosingModal'
 
 export type QualityView =
     | 'overview'
@@ -81,6 +85,7 @@ interface QualityModuleProps {
         record: QualityInspectionRecord,
         nonConformityId: string,
         nextStatus: QualityReinspectionStatus,
+        closingNote?: string,
     ) => Promise<void>
     onRequestDelete: (firestoreId?: string) => void
     onNotify: (message: string, type?: NoticeType) => void
@@ -103,7 +108,7 @@ interface UhComboboxProps {
     required?: boolean
 }
 
-function UhCombobox({ id, value, rooms, onChange, required = false }: UhComboboxProps) {
+export function UhCombobox({ id, value, rooms, onChange, required = false }: UhComboboxProps) {
     const [isOpen, setIsOpen] = useState(false)
     const [isFiltering, setIsFiltering] = useState(false)
     const [highlightedIndex, setHighlightedIndex] = useState(-1)
@@ -407,6 +412,47 @@ export function QualityModule({
     const [editNonConformities, setEditNonConformities] = useState<QualityNonConformity[]>([])
     const [editNote, setEditNote] = useState('')
 
+    // ── Reinspection closing observation modal state ──
+    const [closingModal, setClosingModal] = useState<
+        | {
+              mode: 'toggle-nc'
+              record: QualityInspectionRecord
+              nc: QualityNonConformity
+              note: string
+          }
+        | {
+              mode: 'edit-save'
+              record: QualityInspectionRecord
+              updates: {
+                  uh: string
+                  inspector: string
+                  date: string
+                  month: string
+                  time: string
+                  answers: Record<string, QualityAnswer>
+                  nonConformities: QualityNonConformity[]
+                  status: QualityOverallStatus
+                  conformityPercent: number
+                  note: string
+              }
+              closedNcIds: string[]
+              closedItems: ReinspectionClosingModalItem[]
+              note: string
+          }
+        | {
+              mode: 'create-save'
+              payload: Omit<
+                  QualityInspectionRecord,
+                  'id' | 'firestoreId' | 'ownerId' | 'recordType' | 'createdAt' | 'updatedAt' | 'createdByEmail' | 'updatedByEmail'
+              >
+              closedNcIds: string[]
+              closedItems: ReinspectionClosingModalItem[]
+              note: string
+          }
+        | null
+    >(null)
+    const [isSavingClosing, setIsSavingClosing] = useState(false)
+
     useEffect(() => {
         if (view !== 'register') return
 
@@ -604,7 +650,8 @@ export function QualityModule({
                 const ncMatch = record.nonConformities.some(
                     (nc) =>
                         nc.problem.toLowerCase().includes(term) ||
-                        nc.sector.toLowerCase().includes(term),
+                        nc.sector.toLowerCase().includes(term) ||
+                        (nc.reinspectionClosingNote ?? '').toLowerCase().includes(term),
                 )
                 if (!uhMatch && !inspectorMatch && !housekeeperMatch && !noteMatch && !ncMatch) {
                     return false
@@ -744,8 +791,7 @@ export function QualityModule({
 
         const evaluation = evaluateQualityAnswers(completeAnswers, cleanedNcs)
         const submissionNow = getNowValues()
-
-        const saved = await onCreateRecord({
+        const createPayload = {
             hotel: selectedHotel,
             uh: normalizedUh,
             inspector: inspector.trim(),
@@ -757,7 +803,25 @@ export function QualityModule({
             status: evaluation.status,
             conformityPercent: evaluation.conformityPercent,
             note: note.trim(),
-        })
+        }
+
+        const closedNcsOnCreate = cleanedNcs.filter((nc) => nc.reinspectionStatus === 'OK')
+        if (closedNcsOnCreate.length > 0) {
+            setClosingModal({
+                mode: 'create-save',
+                payload: createPayload,
+                closedNcIds: closedNcsOnCreate.map((nc) => nc.id),
+                closedItems: closedNcsOnCreate.map((nc) => ({
+                    id: nc.id,
+                    label: nc.problem,
+                    meta: `Setor: ${nc.sector}`,
+                })),
+                note: '',
+            })
+            return
+        }
+
+        const saved = await onCreateRecord(createPayload)
 
         if (saved) {
             const now = getNowValues()
@@ -859,8 +923,7 @@ export function QualityModule({
         })
 
         const evaluation = evaluateQualityAnswers(completeEditAnswers, cleanedNcs)
-
-        const updated = await onUpdateRecord(editingRecord, {
+        const editUpdates = {
             uh: normalizedEditUh,
             inspector: editInspector.trim(),
             date: editDate,
@@ -871,10 +934,99 @@ export function QualityModule({
             status: evaluation.status,
             conformityPercent: evaluation.conformityPercent,
             note: editNote.trim(),
-        })
+        }
+
+        const previousNcStatusById = new Map(
+            editingRecord.nonConformities.map((nc) => [nc.id, nc.reinspectionStatus]),
+        )
+        const newlyClosedNcs = cleanedNcs.filter(
+            (nc) =>
+                nc.reinspectionStatus === 'OK' &&
+                previousNcStatusById.get(nc.id) !== 'OK',
+        )
+
+        if (newlyClosedNcs.length > 0) {
+            setClosingModal({
+                mode: 'edit-save',
+                record: editingRecord,
+                updates: editUpdates,
+                closedNcIds: newlyClosedNcs.map((nc) => nc.id),
+                closedItems: newlyClosedNcs.map((nc) => ({
+                    id: nc.id,
+                    label: nc.problem,
+                    meta: `Setor: ${nc.sector}`,
+                })),
+                note: newlyClosedNcs.length === 1 ? (newlyClosedNcs[0].reinspectionClosingNote ?? '') : '',
+            })
+            return
+        }
+
+        const updated = await onUpdateRecord(editingRecord, editUpdates)
 
         if (updated) {
             closeEditModal()
+        }
+    }
+
+    const handleConfirmClosingModal = async () => {
+        if (!closingModal) return
+        const trimmedNote = closingModal.note.trim()
+
+        setIsSavingClosing(true)
+        try {
+            if (closingModal.mode === 'toggle-nc') {
+                await onToggleNonConformityStatus(
+                    closingModal.record,
+                    closingModal.nc.id,
+                    'OK',
+                    trimmedNote,
+                )
+                setClosingModal(null)
+            } else if (closingModal.mode === 'edit-save') {
+                const closedIdSet = new Set(closingModal.closedNcIds)
+                const nextNcs = closingModal.updates.nonConformities.map((nc) =>
+                    closedIdSet.has(nc.id)
+                        ? {
+                              ...nc,
+                              reinspectionClosingNote: trimmedNote || undefined,
+                          }
+                        : nc,
+                )
+                const updated = await onUpdateRecord(closingModal.record, {
+                    ...closingModal.updates,
+                    nonConformities: nextNcs,
+                })
+                if (updated) {
+                    setClosingModal(null)
+                    closeEditModal()
+                }
+            } else {
+                const closedIdSet = new Set(closingModal.closedNcIds)
+                const nextNcs = closingModal.payload.nonConformities.map((nc) =>
+                    closedIdSet.has(nc.id)
+                        ? {
+                              ...nc,
+                              reinspectionClosingNote: trimmedNote || undefined,
+                          }
+                        : nc,
+                )
+                const saved = await onCreateRecord({
+                    ...closingModal.payload,
+                    nonConformities: nextNcs,
+                })
+                if (saved) {
+                    const now = getNowValues()
+                    setInspector('')
+                    setDate(now.date)
+                    setAutoTime(now.time)
+                    setAnswers(buildEmptyAnswers())
+                    setNonConformities([])
+                    setNote('')
+                    setClosingModal(null)
+                }
+            }
+        } finally {
+            setIsSavingClosing(false)
         }
     }
 
@@ -981,6 +1133,11 @@ export function QualityModule({
                 'Não Conformidades': item.nonConformities
                     .map((nc) => `${nc.problem} [${nc.sector} - ${nc.reinspectionStatus}]`)
                     .join(' | '),
+                'Obs. Fechamento Reinspeção':
+                    item.nonConformities
+                        .map((nc) => nc.reinspectionClosingNote?.trim())
+                        .filter((val): val is string => Boolean(val))
+                        .join(' | ') || '-',
                 Observação: item.note || '',
             }
 
@@ -1003,6 +1160,7 @@ export function QualityModule({
                     'Setor Acionado': nc.sector,
                     'Status Reinspeção': nc.reinspectionStatus,
                     'Reinspecionado em': nc.reinspectedAt ? formatDateTimeBR(nc.reinspectedAt) : '-',
+                    'Observação de Fechamento': nc.reinspectionClosingNote || '-',
                 })
             })
         })
@@ -1055,6 +1213,7 @@ export function QualityModule({
                 { wch: 9 },
                 { wch: 18 },
                 { wch: 44 },
+                { wch: 36 },
                 { wch: 30 },
             ]
             XLSX.utils.book_append_sheet(workbook, mainSheet, 'Inspeções Qualidade')
@@ -1072,6 +1231,7 @@ export function QualityModule({
                               'Setor Acionado': '-',
                               'Status Reinspeção': '-',
                               'Reinspecionado em': '-',
+                              'Observação de Fechamento': '-',
                           },
                       ]
             const ncSheet = XLSX.utils.json_to_sheet(ncSheetData)
@@ -1084,6 +1244,7 @@ export function QualityModule({
                 { wch: 20 },
                 { wch: 18 },
                 { wch: 20 },
+                { wch: 36 },
             ]
             XLSX.utils.book_append_sheet(workbook, ncSheet, 'Não Conformidades')
 
@@ -1101,7 +1262,7 @@ export function QualityModule({
                ══════════════════════════════════════════════════ */}
             {view === 'calendar' ? (
                 <QualityCalendar
-                    selectedHotel={selectedHotel}
+                    key={selectedHotel}
                     rooms={rooms}
                     records={records}
                     schedules={schedules}
@@ -1802,6 +1963,14 @@ export function QualityModule({
                                                 <span className="quality-score-badge">
                                                     {record.conformityPercent}%
                                                 </span>
+                                                {record.legacyPaperAudit ? (
+                                                    <span
+                                                        className="legacy-record-tag"
+                                                        title="Auditoria transcrita do papel (retroativa)"
+                                                    >
+                                                        Papel
+                                                    </span>
+                                                ) : null}
                                             </div>
                                             <div className="record-top-badges">
                                                 <span
@@ -1848,6 +2017,21 @@ export function QualityModule({
                                             >
                                                 <b>Observação:</b> {record.note || 'Sem observação'}
                                             </p>
+                                            {(() => {
+                                                const closingNotes = record.nonConformities
+                                                    .map((nc) => nc.reinspectionClosingNote?.trim())
+                                                    .filter((val): val is string => Boolean(val))
+                                                if (closingNotes.length === 0) return null
+                                                const combined = closingNotes.join(' · ')
+                                                return (
+                                                    <p
+                                                        className="quality-meta-line quality-meta-closing-note"
+                                                        title={combined}
+                                                    >
+                                                        <b>Fechamento reinspeção:</b> {combined}
+                                                    </p>
+                                                )
+                                            })()}
                                         </div>
 
                                         <div className="quality-card-footer">
@@ -2064,6 +2248,18 @@ export function QualityModule({
                                     <span>Observação</span>
                                     <strong>{activeDetailRecord.note || 'Sem observação'}</strong>
                                 </div>
+                                {(() => {
+                                    const closingNotes = activeDetailRecord.nonConformities
+                                        .map((nc) => nc.reinspectionClosingNote?.trim())
+                                        .filter((val): val is string => Boolean(val))
+                                    if (closingNotes.length === 0) return null
+                                    return (
+                                        <div className="quality-detail-info-item">
+                                            <span>Obs. de fechamento (reinspeção)</span>
+                                            <strong>{closingNotes.join(' · ')}</strong>
+                                        </div>
+                                    )
+                                })()}
                             </div>
 
                             <div className="quality-live-metrics">
@@ -2261,6 +2457,18 @@ export function QualityModule({
                                     <span>Observação</span>
                                     <strong>{activeDetailRecord.note || 'Sem observação'}</strong>
                                 </div>
+                                {(() => {
+                                    const closingNotes = activeDetailRecord.nonConformities
+                                        .map((nc) => nc.reinspectionClosingNote?.trim())
+                                        .filter((val): val is string => Boolean(val))
+                                    if (closingNotes.length === 0) return null
+                                    return (
+                                        <div className="quality-detail-info-item">
+                                            <span>Obs. de fechamento (reinspeção)</span>
+                                            <strong>{closingNotes.join(' · ')}</strong>
+                                        </div>
+                                    )
+                                })()}
                             </div>
                         </div>
 
@@ -2337,6 +2545,13 @@ export function QualityModule({
                                                             : ''}
                                                     </small>
                                                 ) : null}
+
+                                                {isNcOk && nc.reinspectionClosingNote ? (
+                                                    <div className="reinspection-closing-note-box">
+                                                        <strong>Obs. de fechamento:</strong>
+                                                        <span>{nc.reinspectionClosingNote}</span>
+                                                    </div>
+                                                ) : null}
                                             </div>
 
                                             <div className="quality-detail-nc-action">
@@ -2348,13 +2563,22 @@ export function QualityModule({
                                                             ? 'Reabrir pendência de reinspeção'
                                                             : 'Marcar reinspeção como OK'
                                                     }
-                                                    onClick={() =>
-                                                        onToggleNonConformityStatus(
-                                                            activeDetailRecord,
-                                                            nc.id,
-                                                            isNcOk ? 'Pendente' : 'OK',
-                                                        )
-                                                    }
+                                                    onClick={() => {
+                                                        if (isNcOk) {
+                                                            onToggleNonConformityStatus(
+                                                                activeDetailRecord,
+                                                                nc.id,
+                                                                'Pendente',
+                                                            )
+                                                        } else {
+                                                            setClosingModal({
+                                                                mode: 'toggle-nc',
+                                                                record: activeDetailRecord,
+                                                                nc,
+                                                                note: nc.reinspectionClosingNote ?? '',
+                                                            })
+                                                        }
+                                                    }}
                                                     disabled={!activeDetailRecord.firestoreId}
                                                 >
                                                     {isNcOk ? 'Reabrir' : 'Marcar OK'}
@@ -2436,15 +2660,24 @@ export function QualityModule({
                                 </label>
 
                                 <label>
-                                    Hora (automática)
-                                    <input
-                                        type="text"
-                                        className="quality-auto-time-input"
-                                        value={editTime}
-                                        readOnly
-                                        tabIndex={-1}
-                                        aria-label="Hora automática da inspeção"
-                                    />
+                                    {editingRecord.legacyPaperAudit ? 'Hora (manual)' : 'Hora (automática)'}
+                                    {editingRecord.legacyPaperAudit ? (
+                                        <input
+                                            type="time"
+                                            value={editTime}
+                                            onChange={(event) => setEditTime(event.target.value)}
+                                            required
+                                        />
+                                    ) : (
+                                        <input
+                                            type="text"
+                                            className="quality-auto-time-input"
+                                            value={editTime}
+                                            readOnly
+                                            tabIndex={-1}
+                                            aria-label="Hora automática da inspeção"
+                                        />
+                                    )}
                                 </label>
                             </div>
 
@@ -2635,6 +2868,34 @@ export function QualityModule({
                                                         ×
                                                     </button>
                                                 </div>
+                                                {nc.reinspectionStatus === 'OK' &&
+                                                editingRecord.nonConformities.some(
+                                                    (orig) =>
+                                                        orig.id === nc.id &&
+                                                        orig.reinspectionStatus === 'OK',
+                                                ) ? (
+                                                    <label className="quality-nc-closing-field">
+                                                        Obs. de fechamento da reinspeção
+                                                        <input
+                                                            type="text"
+                                                            value={nc.reinspectionClosingNote ?? ''}
+                                                            onChange={(event) =>
+                                                                setEditNonConformities((prev) =>
+                                                                    prev.map((row) =>
+                                                                        row.id === nc.id
+                                                                            ? {
+                                                                                  ...row,
+                                                                                  reinspectionClosingNote:
+                                                                                      event.target.value,
+                                                                              }
+                                                                            : row,
+                                                                    ),
+                                                                )
+                                                            }
+                                                            placeholder="Descreva a observação de fechamento..."
+                                                        />
+                                                    </label>
+                                                ) : null}
                                             </div>
                                         ))}
                                     </div>
@@ -2680,6 +2941,40 @@ export function QualityModule({
                         </form>
                     </div>
                 </div>
+            ) : null}
+
+            {closingModal ? (
+                <ReinspectionClosingModal
+                    isOpen={true}
+                    moduleLabel="Qualidade"
+                    uh={
+                        closingModal.mode === 'toggle-nc'
+                            ? closingModal.record.uh
+                            : closingModal.mode === 'edit-save'
+                                ? closingModal.updates.uh
+                                : closingModal.payload.uh
+                    }
+                    items={
+                        closingModal.mode === 'toggle-nc'
+                            ? [
+                                  {
+                                      id: closingModal.nc.id,
+                                      label: closingModal.nc.problem,
+                                      meta: `Setor: ${closingModal.nc.sector}`,
+                                  },
+                              ]
+                            : closingModal.closedItems
+                    }
+                    value={closingModal.note}
+                    isSaving={isSavingClosing || isSavingEdit || isSavingNew}
+                    confirmLabel="Salvar fechamento"
+                    cancelLabel={closingModal.mode === 'toggle-nc' ? 'Cancelar' : 'Voltar'}
+                    onChange={(nextValue) =>
+                        setClosingModal((prev) => (prev ? { ...prev, note: nextValue } : null))
+                    }
+                    onConfirm={handleConfirmClosingModal}
+                    onCancel={() => setClosingModal(null)}
+                />
             ) : null}
         </>
     )

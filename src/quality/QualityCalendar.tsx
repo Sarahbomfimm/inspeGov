@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 import {
     type QualityInspectionRecord,
     type QualityScheduleRecord,
@@ -8,7 +8,6 @@ type NoticeType = 'sucesso' | 'aviso' | 'info'
 type DayListFilter = 'all' | 'pending' | 'done'
 
 interface QualityCalendarProps {
-    selectedHotel: 'praia' | 'express'
     rooms: string[]
     records: QualityInspectionRecord[]
     schedules: QualityScheduleRecord[]
@@ -53,7 +52,6 @@ const formatLongDatePT = (dateStr: string) => {
 }
 
 export function QualityCalendar({
-    selectedHotel,
     rooms,
     records,
     schedules,
@@ -78,13 +76,12 @@ export function QualityCalendar({
     const [quickAddInput, setQuickAddInput] = useState('')
     const [dayListFilter, setDayListFilter] = useState<DayListFilter>('all')
 
-    // Reset picker when switching hotel or selected date
-    useEffect(() => {
+    const resetDaySelectionUi = () => {
         setIsPickerOpen(false)
         setPickerSearch('')
         setPickerFloor('Todos')
         setDayListFilter('all')
-    }, [selectedDate, selectedHotel])
+    }
 
     const roomsSet = useMemo(() => new Set(rooms.map((r) => normalizeUh(r))), [rooms])
 
@@ -305,10 +302,12 @@ export function QualityCalendar({
             setDisplayMonth(new Date(parts.year, parts.monthIndex, 1))
         }
         setSelectedDate(todayStr)
+        resetDaySelectionUi()
     }
 
     const handleSelectCell = (dateStr: string, isCurrentMonth: boolean) => {
         setSelectedDate(dateStr)
+        resetDaySelectionUi()
         if (!isCurrentMonth) {
             const parts = parseDateParts(dateStr)
             if (parts) {
