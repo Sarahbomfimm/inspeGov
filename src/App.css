@@ -4343,6 +4343,37 @@ body.dark-theme .badge-count {
   background: var(--bg-active-tint);
 }
 
+.qcal-day-cell.is-transfer-target {
+  border-color: var(--secondary);
+  border-style: dashed;
+  box-shadow: 0 0 0 2px rgba(87, 78, 250, 0.22);
+  background: rgba(87, 78, 250, 0.08);
+}
+
+.qcal-transfer-cell-badge {
+  align-self: flex-start;
+  font-size: 0.62rem;
+  font-weight: 700;
+  padding: 0.08rem 0.34rem;
+  border-radius: 999px;
+  line-height: 1.2;
+}
+
+.qcal-transfer-cell-badge.origin {
+  background: var(--primary);
+  color: #ffffff;
+}
+
+.qcal-transfer-cell-badge.target {
+  background: var(--secondary);
+  color: #ffffff;
+}
+
+.qcal-header-hint.is-transfer-mode {
+  color: var(--secondary);
+  font-weight: 600;
+}
+
 .qcal-day-top {
   display: flex;
   align-items: center;
@@ -4466,6 +4497,10 @@ body.dark-theme .badge-count {
   background: var(--warning);
 }
 
+.qcal-legend-dot.target {
+  background: var(--secondary);
+}
+
 /* Day Details Panel */
 .qcal-day-panel-head {
   display: flex;
@@ -4515,6 +4550,38 @@ body.dark-theme .badge-count {
   background: var(--success-bg);
   color: var(--success-text);
   border: 1px solid var(--success-border);
+}
+
+.qcal-day-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.qcal-transfer-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.48rem 0.78rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--secondary);
+  border-color: rgba(87, 78, 250, 0.32);
+  background: rgba(87, 78, 250, 0.06);
+}
+
+.qcal-transfer-trigger-btn:hover:not(:disabled) {
+  background: rgba(87, 78, 250, 0.14);
+  border-color: var(--secondary);
+  color: var(--secondary);
+}
+
+.qcal-transfer-trigger-btn svg {
+  width: 14px;
+  height: 14px;
 }
 
 .qcal-select-btn {
@@ -4784,6 +4851,14 @@ body.dark-theme .badge-count {
   text-overflow: ellipsis;
 }
 
+.qcal-uh-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.18rem;
+  flex-shrink: 0;
+}
+
+.qcal-uh-transfer,
 .qcal-uh-remove {
   width: 28px;
   height: 28px;
@@ -4798,11 +4873,17 @@ body.dark-theme .badge-count {
   transition: var(--transition);
 }
 
-.qcal-uh-remove:hover {
+.qcal-uh-transfer:hover:not(:disabled) {
+  background: rgba(87, 78, 250, 0.12);
+  color: var(--secondary);
+}
+
+.qcal-uh-remove:hover:not(:disabled) {
   background: var(--danger-bg);
   color: var(--danger-text);
 }
 
+.qcal-uh-transfer svg,
 .qcal-uh-remove svg {
   width: 14px;
   height: 14px;
@@ -4969,6 +5050,201 @@ body.dark-theme .badge-count {
   width: auto;
   padding: 0.5rem 0.95rem;
   font-size: 0.82rem;
+}
+
+/* Transfer UHs Box */
+.qcal-transfer-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  padding: 0.9rem;
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface-subtle);
+  border: 1px solid rgba(87, 78, 250, 0.28);
+}
+
+.qcal-transfer-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.qcal-transfer-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.qcal-transfer-label {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--text-strong);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.qcal-transfer-hint {
+  font-size: 0.73rem;
+  color: var(--text-muted);
+}
+
+.qcal-transfer-quick-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.qcal-transfer-link-btn {
+  border: none;
+  background: transparent;
+  color: var(--primary);
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 0.12rem 0.25rem;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: var(--transition);
+}
+
+.qcal-transfer-link-btn:hover:not(:disabled) {
+  background: var(--primary-soft);
+}
+
+.qcal-transfer-link-btn.muted {
+  color: var(--text-muted);
+}
+
+.qcal-transfer-link-btn.muted:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+  color: var(--text-main);
+}
+
+.qcal-transfer-rooms-grid {
+  max-height: 165px;
+}
+
+.qcal-transfer-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.qcal-transfer-date-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.54rem 0.72rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-card);
+  background: var(--bg-surface);
+  color: var(--text-main);
+  font-size: 0.84rem;
+  font-weight: 500;
+}
+
+.qcal-transfer-date-input:focus {
+  outline: none;
+  border-color: var(--secondary);
+  box-shadow: 0 0 0 3px rgba(87, 78, 250, 0.16);
+}
+
+.qcal-transfer-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+  padding: 0.65rem 0.78rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  font-size: 0.78rem;
+  color: var(--text-sub);
+}
+
+.qcal-transfer-preview.is-error {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger-text);
+  font-weight: 600;
+}
+
+.qcal-transfer-route {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.38rem;
+  color: var(--text-strong);
+  font-size: 0.8rem;
+}
+
+.qcal-transfer-route svg {
+  width: 14px;
+  height: 14px;
+  color: var(--secondary);
+  flex-shrink: 0;
+}
+
+.qcal-transfer-preview-meta {
+  font-size: 0.74rem;
+  color: var(--text-sub);
+}
+
+.qcal-transfer-note {
+  margin: 0;
+  padding: 0.52rem 0.68rem;
+  border-radius: var(--radius-md);
+  background: var(--warning-bg);
+  border: 1px solid var(--warning-border);
+  color: var(--warning-text);
+  font-size: 0.74rem;
+  line-height: 1.4;
+}
+
+.qcal-transfer-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.48rem;
+  font-size: 0.78rem;
+  color: var(--text-sub);
+  cursor: pointer;
+  user-select: none;
+  padding-top: 0.15rem;
+}
+
+.qcal-transfer-checkbox input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+body.dark-theme .qcal-transfer-trigger-btn,
+body.dark-theme .qcal-header-hint.is-transfer-mode,
+body.dark-theme .qcal-transfer-route svg {
+  color: #a5b4fc;
+}
+
+body.dark-theme .qcal-transfer-trigger-btn {
+  border-color: rgba(165, 180, 252, 0.35);
+  background: rgba(87, 78, 250, 0.16);
+}
+
+body.dark-theme .qcal-transfer-trigger-btn:hover:not(:disabled) {
+  background: rgba(87, 78, 250, 0.28);
+  border-color: #a5b4fc;
+  color: #c7d2fe;
+}
+
+body.dark-theme .qcal-uh-transfer:hover:not(:disabled) {
+  background: rgba(165, 180, 252, 0.16);
+  color: #a5b4fc;
+}
+
+body.dark-theme .qcal-day-cell.is-transfer-target {
+  border-color: #818cf8;
+  box-shadow: 0 0 0 2px rgba(129, 140, 248, 0.28);
+  background: rgba(87, 78, 250, 0.16);
 }
 
 /* Unscheduled extra audits section */

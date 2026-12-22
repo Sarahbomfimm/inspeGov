@@ -1929,6 +1929,140 @@ function App() {
         }
     }
 
+    const handleTransferQualitySchedule = async (
+        fromDate: string,
+        toDate: string,
+        uhsToTransfer: string[],
+    ) => {
+        if (!db) {
+            pushNotification('Firebase não configurado para este ambiente.', 'aviso')
+            return false
+        }
+
+        if (!currentUser || !selectedHotel) {
+            pushNotification('Selecione uma unidade e faça login para repassar a programação.', 'aviso')
+            return false
+        }
+
+        if (!fromDate || !toDate) {
+            pushNotification('Selecione o dia de destino para repassar as UHs.', 'aviso')
+            return false
+        }
+
+        if (fromDate === toDate) {
+            pushNotification('Escolha um dia de destino diferente da data de origem.', 'aviso')
+            return false
+        }
+
+        const normalizeUh = (raw: string) => raw.trim().replace(/^uh\s*/i, '').trim()
+        const normalizedToMove = Array.from(
+            new Set(uhsToTransfer.map(normalizeUh).filter(Boolean)),
+        )
+
+        if (normalizedToMove.length === 0) {
+            pushNotification('Selecione pelo menos uma UH para repassar.', 'aviso')
+            return false
+        }
+
+        const sourceSchedule = filteredQualitySchedules.find((s) => s.date === fromDate)
+        if (!sourceSchedule || sourceSchedule.uhs.length === 0) {
+            pushNotification('Nenhuma UH programada no dia de origem.', 'aviso')
+            return false
+        }
+
+        const moveSet = new Set(normalizedToMove)
+        const actualToMove = sourceSchedule.uhs.filter((uh) => moveSet.has(normalizeUh(uh)))
+        if (actualToMove.length === 0) {
+            pushNotification('As UHs selecionadas não estão programadas neste dia.', 'aviso')
+            return false
+        }
+
+        const remainingSourceUhs = sourceSchedule.uhs
+            .filter((uh) => !moveSet.has(normalizeUh(uh)))
+            .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+
+        const targetSchedule = filteredQualitySchedules.find((s) => s.date === toDate)
+        const existingTargetUhs = targetSchedule?.uhs ?? []
+        const existingTargetSet = new Set(existingTargetUhs.map(normalizeUh))
+        const alreadyInTargetCount = actualToMove.filter((uh) =>
+            existingTargetSet.has(normalizeUh(uh)),
+        ).length
+
+        const nextTargetUhs = Array.from(new Set([...existingTargetUhs, ...actualToMove])).sort(
+            (a, b) => a.localeCompare(b, undefined, { numeric: true }),
+        )
+
+        const nowIso = new Date().toISOString()
+        setIsSavingQualitySchedule(true)
+        try {
+            const batch = writeBatch(db)
+
+            if (sourceSchedule.firestoreId) {
+                const sourceRef = doc(db, 'inspections', sourceSchedule.firestoreId)
+                if (remainingSourceUhs.length === 0) {
+                    batch.delete(sourceRef)
+                } else {
+                    batch.update(sourceRef, {
+                        uhs: remainingSourceUhs,
+                        month: getMonthFromDate(fromDate),
+                        updatedAt: nowIso,
+                        updatedByEmail: currentUser.email ?? '',
+                    })
+                }
+            }
+
+            if (targetSchedule?.firestoreId) {
+                batch.update(doc(db, 'inspections', targetSchedule.firestoreId), {
+                    uhs: nextTargetUhs,
+                    month: getMonthFromDate(toDate),
+                    updatedAt: nowIso,
+                    updatedByEmail: currentUser.email ?? '',
+                })
+            } else {
+                const newDocRef = doc(collection(db, 'inspections'))
+                const newSchedule: QualityScheduleRecord = {
+                    id: Date.now(),
+                    ownerId: currentUser.uid,
+                    recordType: 'quality-schedule',
+                    hotel: selectedHotel,
+                    date: toDate,
+                    month: getMonthFromDate(toDate),
+                    uhs: nextTargetUhs,
+                    createdAt: nowIso,
+                    updatedAt: nowIso,
+                    createdByEmail: currentUser.email ?? '',
+                    updatedByEmail: currentUser.email ?? '',
+                }
+                batch.set(newDocRef, newSchedule)
+            }
+
+            await batch.commit()
+
+            const countLabel =
+                actualToMove.length === 1
+                    ? `UH ${actualToMove[0]} repassada`
+                    : `${actualToMove.length} UHs repassadas`
+            const duplicateSuffix =
+                alreadyInTargetCount > 0
+                    ? ` (${alreadyInTargetCount} já estava${alreadyInTargetCount === 1 ? '' : 'm'} no destino)`
+                    : ''
+
+            pushNotification(
+                `${countLabel} de ${formatDateBR(fromDate)} para ${formatDateBR(toDate)}${duplicateSuffix}.`,
+                'sucesso',
+            )
+            return true
+        } catch (error) {
+            pushNotification(
+                getFirebaseErrorMessage(error, 'Não foi possível repassar as UHs no Firebase.'),
+                'aviso',
+            )
+            return false
+        } finally {
+            setIsSavingQualitySchedule(false)
+        }
+    }
+
     const showPendingReworks = () => {
         const nowValues = getNowValues()
         setViewStartDate(`${nowValues.month}-01`)
@@ -3142,6 +3276,7 @@ function App() {
                         externalFilterRequest={qualityFilterRequest}
                         onNavigate={setQualityView}
                         onSaveSchedule={handleSaveQualitySchedule}
+                        onTransferSchedule={handleTransferQualitySchedule}
                         onCreateRecord={handleCreateQualityRecord}
                         onUpdateRecord={handleUpdateQualityRecord}
                         onToggleNonConformityStatus={handleToggleQualityNcStatus}

@@ -13,6 +13,7 @@ interface QualityCalendarProps {
     schedules: QualityScheduleRecord[]
     isSaving: boolean
     onSaveSchedule: (date: string, uhs: string[]) => Promise<boolean>
+    onTransferSchedule: (fromDate: string, toDate: string, uhs: string[]) => Promise<boolean>
     onNotify: (message: string, type?: NoticeType) => void
     formatDateBR: (date: string) => string
     getNowValues: () => { date: string; month: string; time: string }
@@ -29,6 +30,13 @@ const parseDateParts = (dateStr: string) => {
     const [y, m, d] = dateStr.split('-').map(Number)
     if (!y || !m || !d) return null
     return { year: y, monthIndex: m - 1, day: d }
+}
+
+const addDays = (dateStr: string, offsetDays: number) => {
+    const parts = parseDateParts(dateStr)
+    if (!parts) return dateStr
+    const dateObj = new Date(parts.year, parts.monthIndex, parts.day + offsetDays)
+    return buildDateStr(dateObj.getFullYear(), dateObj.getMonth(), dateObj.getDate())
 }
 
 const normalizeUh = (raw: string) => raw.trim().replace(/^uh\s*/i, '').trim()
@@ -57,11 +65,13 @@ export function QualityCalendar({
     schedules,
     isSaving,
     onSaveSchedule,
+    onTransferSchedule,
     onNotify,
     formatDateBR,
     getNowValues,
 }: QualityCalendarProps) {
     const todayStr = getNowValues().date
+    const tomorrowStr = addDays(todayStr, 1)
 
     const [selectedDate, setSelectedDate] = useState<string>(todayStr)
     const [displayMonth, setDisplayMonth] = useState<Date>(() => {
@@ -76,8 +86,14 @@ export function QualityCalendar({
     const [quickAddInput, setQuickAddInput] = useState('')
     const [dayListFilter, setDayListFilter] = useState<DayListFilter>('all')
 
+    const [isTransferOpen, setIsTransferOpen] = useState(false)
+    const [transferUhs, setTransferUhs] = useState<string[]>([])
+    const [transferTargetDate, setTransferTargetDate] = useState<string>('')
+    const [navigateToTargetAfterTransfer, setNavigateToTargetAfterTransfer] = useState(false)
+
     const resetDaySelectionUi = () => {
         setIsPickerOpen(false)
+        setIsTransferOpen(false)
         setPickerSearch('')
         setPickerFloor('Todos')
         setDayListFilter('all')
@@ -288,6 +304,36 @@ export function QualityCalendar({
 
     const draftSet = useMemo(() => new Set(draftUhs), [draftUhs])
 
+    const selectedUhsSet = useMemo(() => new Set(selectedUhs), [selectedUhs])
+    const pendingUhs = useMemo(
+        () => scheduledItems.filter((item) => !item.isDone).map((item) => item.uh),
+        [scheduledItems],
+    )
+    const validTransferUhs = useMemo(
+        () => transferUhs.filter((uh) => selectedUhsSet.has(uh)),
+        [transferUhs, selectedUhsSet],
+    )
+    const validTransferSet = useMemo(() => new Set(validTransferUhs), [validTransferUhs])
+
+    const nextDayAfterSelected = addDays(selectedDate, 1)
+    const targetSchedule = transferTargetDate ? schedulesByDate.get(transferTargetDate) : undefined
+    const targetExistingUhs = useMemo(() => targetSchedule?.uhs ?? [], [targetSchedule])
+    const targetExistingSet = useMemo(
+        () => new Set(targetExistingUhs.map((uh) => normalizeUh(uh))),
+        [targetExistingUhs],
+    )
+    const duplicateTransferCount = useMemo(
+        () => validTransferUhs.filter((uh) => targetExistingSet.has(normalizeUh(uh))).length,
+        [validTransferUhs, targetExistingSet],
+    )
+    const alreadyDoneTransferCount = useMemo(
+        () =>
+            validTransferUhs.filter((uh) =>
+                Boolean(selectedDayInspections?.get(normalizeUh(uh))?.length),
+            ).length,
+        [validTransferUhs, selectedDayInspections],
+    )
+
     const handlePrevMonth = () => {
         setDisplayMonth((prev) => new Date(prev.getFullYear(), prev.getMonth() - 1, 1))
     }
@@ -306,6 +352,21 @@ export function QualityCalendar({
     }
 
     const handleSelectCell = (dateStr: string, isCurrentMonth: boolean) => {
+        if (isTransferOpen) {
+            if (dateStr === selectedDate) {
+                onNotify('Escolha um dia diferente da data de origem para repassar.', 'info')
+                return
+            }
+            setTransferTargetDate(dateStr)
+            if (!isCurrentMonth) {
+                const parts = parseDateParts(dateStr)
+                if (parts) {
+                    setDisplayMonth(new Date(parts.year, parts.monthIndex, 1))
+                }
+            }
+            return
+        }
+
         setSelectedDate(dateStr)
         resetDaySelectionUi()
         if (!isCurrentMonth) {
@@ -317,10 +378,79 @@ export function QualityCalendar({
     }
 
     const openPicker = () => {
+        setIsTransferOpen(false)
         setDraftUhs([...selectedUhs])
         setPickerFloor('Todos')
         setPickerSearch('')
         setIsPickerOpen(true)
+    }
+
+    const openTransfer = (initialUhs?: string[]) => {
+        if (selectedUhs.length === 0) {
+            onNotify('Nenhuma UH programada neste dia para repassar.', 'info')
+            return
+        }
+
+        const preselected =
+            initialUhs && initialUhs.length > 0
+                ? sortUhs(initialUhs.filter((uh) => selectedUhsSet.has(uh)))
+                : pendingUhs.length > 0
+                  ? sortUhs(pendingUhs)
+                  : sortUhs(selectedUhs)
+
+        const defaultTarget = selectedDate < todayStr ? todayStr : addDays(selectedDate, 1)
+
+        setIsPickerOpen(false)
+        setTransferUhs(preselected)
+        setTransferTargetDate(defaultTarget)
+        setNavigateToTargetAfterTransfer(!initialUhs)
+        setIsTransferOpen(true)
+    }
+
+    const toggleTransferUh = (uh: string) => {
+        setTransferUhs((prev) => {
+            const cleaned = prev.filter((item) => selectedUhsSet.has(item))
+            if (cleaned.includes(uh)) {
+                return cleaned.filter((item) => item !== uh)
+            }
+            return sortUhs([...cleaned, uh])
+        })
+    }
+
+    const handleSelectTargetDate = (dateStr: string) => {
+        setTransferTargetDate(dateStr)
+        const parts = parseDateParts(dateStr)
+        if (parts) {
+            setDisplayMonth(new Date(parts.year, parts.monthIndex, 1))
+        }
+    }
+
+    const handleConfirmTransfer = async () => {
+        if (validTransferUhs.length === 0) {
+            onNotify('Selecione pelo menos uma UH para repassar.', 'aviso')
+            return
+        }
+        if (!transferTargetDate || !parseDateParts(transferTargetDate)) {
+            onNotify('Informe um dia de destino válido.', 'aviso')
+            return
+        }
+        if (transferTargetDate === selectedDate) {
+            onNotify('Escolha um dia de destino diferente da data de origem.', 'aviso')
+            return
+        }
+
+        const ok = await onTransferSchedule(selectedDate, transferTargetDate, validTransferUhs)
+        if (ok) {
+            setIsTransferOpen(false)
+            if (navigateToTargetAfterTransfer) {
+                setSelectedDate(transferTargetDate)
+                const parts = parseDateParts(transferTargetDate)
+                if (parts) {
+                    setDisplayMonth(new Date(parts.year, parts.monthIndex, 1))
+                }
+                setDayListFilter('all')
+            }
+        }
     }
 
     const toggleDraftUh = (room: string) => {
@@ -480,8 +610,12 @@ export function QualityCalendar({
                     <div className="qcal-header">
                         <div className="qcal-header-title">
                             <h2>{displayMonthLabel}</h2>
-                            <span className="qcal-header-hint">
-                                Selecione um dia para definir ou acompanhar as UHs
+                            <span
+                                className={`qcal-header-hint ${isTransferOpen ? 'is-transfer-mode' : ''}`}
+                            >
+                                {isTransferOpen
+                                    ? 'Modo repasse ativo: clique no dia de destino no calendário'
+                                    : 'Selecione um dia para definir ou acompanhar as UHs'}
                             </span>
                         </div>
                         <div className="qcal-nav-controls">
@@ -527,12 +661,17 @@ export function QualityCalendar({
                             const allDone = hasSchedule && cell.pendingCount === 0
                             const hasOverdue = hasSchedule && cell.isPast && cell.pendingCount > 0
                             const isSelected = cell.dateStr === selectedDate
+                            const isTransferTarget =
+                                isTransferOpen &&
+                                cell.dateStr === transferTargetDate &&
+                                cell.dateStr !== selectedDate
 
                             const cellClasses = [
                                 'qcal-day-cell',
                                 !cell.isCurrentMonth ? 'outside-month' : '',
                                 cell.isToday ? 'is-today' : '',
                                 isSelected ? 'is-selected' : '',
+                                isTransferTarget ? 'is-transfer-target' : '',
                                 allDone ? 'is-all-done' : '',
                                 hasOverdue ? 'is-overdue' : '',
                                 hasSchedule && !allDone && !hasOverdue ? 'has-planned' : '',
@@ -546,8 +685,14 @@ export function QualityCalendar({
                                     type="button"
                                     className={cellClasses}
                                     onClick={() => handleSelectCell(cell.dateStr, cell.isCurrentMonth)}
-                                    aria-pressed={isSelected}
+                                    aria-pressed={isTransferOpen ? isTransferTarget : isSelected}
                                     aria-label={`${formatDateBR(cell.dateStr)}: ${
+                                        isTransferTarget
+                                            ? 'dia de destino selecionado para repasse — '
+                                            : isTransferOpen && isSelected
+                                              ? 'dia de origem do repasse — '
+                                              : ''
+                                    }${
                                         hasSchedule
                                             ? `${cell.doneCount} de ${cell.uhs.length} UHs vistoriadas`
                                             : 'sem UHs programadas'
@@ -565,6 +710,16 @@ export function QualityCalendar({
                                             </span>
                                         ) : null}
                                     </div>
+
+                                    {isTransferOpen && (isSelected || isTransferTarget) ? (
+                                        <span
+                                            className={`qcal-transfer-cell-badge ${
+                                                isTransferTarget ? 'target' : 'origin'
+                                            }`}
+                                        >
+                                            {isTransferTarget ? 'Destino' : 'Origem'}
+                                        </span>
+                                    ) : null}
 
                                     {hasSchedule ? (
                                         <div className="qcal-day-chips" aria-hidden="true">
@@ -605,6 +760,11 @@ export function QualityCalendar({
                         <span className="qcal-legend-item">
                             <span className="qcal-legend-dot overdue" /> Dia anterior com pendência
                         </span>
+                        {isTransferOpen ? (
+                            <span className="qcal-legend-item">
+                                <span className="qcal-legend-dot target" /> Dia de destino (repasse)
+                            </span>
+                        ) : null}
                     </div>
                 </article>
 
@@ -625,19 +785,36 @@ export function QualityCalendar({
                             <h3>{formatLongDatePT(selectedDate)}</h3>
                         </div>
 
-                        {!isPickerOpen ? (
-                            <button
-                                type="button"
-                                className="save-btn qcal-select-btn"
-                                onClick={openPicker}
-                                disabled={isSaving}
-                            >
-                                {selectedUhs.length > 0 ? 'Editar UHs' : 'Selecionar UHs'}
-                            </button>
+                        {!isPickerOpen && !isTransferOpen ? (
+                            <div className="qcal-day-head-actions">
+                                {selectedUhs.length > 0 ? (
+                                    <button
+                                        type="button"
+                                        className="ghost-btn qcal-transfer-trigger-btn"
+                                        onClick={() => openTransfer()}
+                                        disabled={isSaving}
+                                        title="Repassar UHs programadas para outro dia"
+                                    >
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                            <path d="M5 12h14" />
+                                            <path d="m13 5 7 7-7 7" />
+                                        </svg>
+                                        Repassar
+                                    </button>
+                                ) : null}
+                                <button
+                                    type="button"
+                                    className="save-btn qcal-select-btn"
+                                    onClick={openPicker}
+                                    disabled={isSaving}
+                                >
+                                    {selectedUhs.length > 0 ? 'Editar UHs' : 'Selecionar UHs'}
+                                </button>
+                            </div>
                         ) : null}
                     </div>
 
-                    {selectedUhs.length > 0 && !isPickerOpen ? (
+                    {selectedUhs.length > 0 && !isPickerOpen && !isTransferOpen ? (
                         <div className="qcal-day-progress">
                             <div className="qcal-day-progress-text">
                                 <span>Progresso das vistorias</span>
@@ -755,6 +932,238 @@ export function QualityCalendar({
                                         {isSaving ? 'Salvando...' : 'Salvar programação'}
                                     </button>
                                 </div>
+                            </div>
+                        </div>
+                    ) : isTransferOpen ? (
+                        <div className="qcal-transfer-box">
+                            <div className="qcal-picker-head">
+                                <strong>Repassar UHs de {formatDateBR(selectedDate)}</strong>
+                                <span>{validTransferUhs.length} selecionada(s)</span>
+                            </div>
+
+                            <div className="qcal-transfer-section">
+                                <div className="qcal-transfer-section-head">
+                                    <span className="qcal-transfer-label">1. Selecione as UHs</span>
+                                    <div className="qcal-transfer-quick-select">
+                                        {selectedDayPendingCount > 0 &&
+                                        selectedDayPendingCount < scheduledItems.length ? (
+                                            <button
+                                                type="button"
+                                                className="qcal-transfer-link-btn"
+                                                onClick={() => setTransferUhs(sortUhs(pendingUhs))}
+                                                disabled={isSaving}
+                                            >
+                                                Pendentes ({selectedDayPendingCount})
+                                            </button>
+                                        ) : null}
+                                        <button
+                                            type="button"
+                                            className="qcal-transfer-link-btn"
+                                            onClick={() => setTransferUhs(sortUhs(selectedUhs))}
+                                            disabled={isSaving}
+                                        >
+                                            Todas ({selectedUhs.length})
+                                        </button>
+                                        {validTransferUhs.length > 0 ? (
+                                            <button
+                                                type="button"
+                                                className="qcal-transfer-link-btn muted"
+                                                onClick={() => setTransferUhs([])}
+                                                disabled={isSaving}
+                                            >
+                                                Limpar
+                                            </button>
+                                        ) : null}
+                                    </div>
+                                </div>
+
+                                <div className="qcal-rooms-grid qcal-transfer-rooms-grid">
+                                    {scheduledItems.map(({ uh, isDone }) => {
+                                        const isChecked = validTransferSet.has(uh)
+                                        return (
+                                            <button
+                                                key={uh}
+                                                type="button"
+                                                className={`qcal-room-chip ${isChecked ? 'selected' : ''} ${
+                                                    isDone ? 'audited' : ''
+                                                }`}
+                                                onClick={() => toggleTransferUh(uh)}
+                                                aria-pressed={isChecked}
+                                                disabled={isSaving}
+                                                title={
+                                                    isDone
+                                                        ? `UH ${uh} — já vistoriada em ${formatDateBR(selectedDate)}`
+                                                        : `UH ${uh} — pendente`
+                                                }
+                                            >
+                                                <span>{uh}</span>
+                                                {isDone ? (
+                                                    <span className="qcal-room-done-dot" aria-hidden="true" />
+                                                ) : null}
+                                            </button>
+                                        )
+                                    })}
+                                </div>
+                            </div>
+
+                            <div className="qcal-transfer-section">
+                                <div className="qcal-transfer-section-head">
+                                    <label
+                                        htmlFor="qcal-transfer-target-date"
+                                        className="qcal-transfer-label"
+                                    >
+                                        2. Dia de destino
+                                    </label>
+                                    <span className="qcal-transfer-hint">
+                                        Clique no calendário ou escolha a data
+                                    </span>
+                                </div>
+
+                                <div className="qcal-transfer-shortcuts">
+                                    {todayStr !== selectedDate ? (
+                                        <button
+                                            type="button"
+                                            className={`qcal-floor-pill ${
+                                                transferTargetDate === todayStr ? 'active' : ''
+                                            }`}
+                                            onClick={() => handleSelectTargetDate(todayStr)}
+                                            disabled={isSaving}
+                                        >
+                                            Hoje ({formatDateBR(todayStr).slice(0, 5)})
+                                        </button>
+                                    ) : null}
+                                    {tomorrowStr !== selectedDate ? (
+                                        <button
+                                            type="button"
+                                            className={`qcal-floor-pill ${
+                                                transferTargetDate === tomorrowStr ? 'active' : ''
+                                            }`}
+                                            onClick={() => handleSelectTargetDate(tomorrowStr)}
+                                            disabled={isSaving}
+                                        >
+                                            Amanhã ({formatDateBR(tomorrowStr).slice(0, 5)})
+                                        </button>
+                                    ) : null}
+                                    {nextDayAfterSelected !== todayStr &&
+                                    nextDayAfterSelected !== tomorrowStr ? (
+                                        <button
+                                            type="button"
+                                            className={`qcal-floor-pill ${
+                                                transferTargetDate === nextDayAfterSelected
+                                                    ? 'active'
+                                                    : ''
+                                            }`}
+                                            onClick={() =>
+                                                handleSelectTargetDate(nextDayAfterSelected)
+                                            }
+                                            disabled={isSaving}
+                                        >
+                                            Dia seguinte (
+                                            {formatDateBR(nextDayAfterSelected).slice(0, 5)})
+                                        </button>
+                                    ) : null}
+                                </div>
+
+                                <input
+                                    id="qcal-transfer-target-date"
+                                    type="date"
+                                    className="qcal-transfer-date-input"
+                                    value={transferTargetDate}
+                                    onChange={(event) => handleSelectTargetDate(event.target.value)}
+                                    disabled={isSaving}
+                                />
+
+                                {transferTargetDate ? (
+                                    <div
+                                        className={`qcal-transfer-preview ${
+                                            transferTargetDate === selectedDate ? 'is-error' : ''
+                                        }`}
+                                    >
+                                        {transferTargetDate === selectedDate ? (
+                                            <span>
+                                                Escolha uma data diferente da data de origem (
+                                                {formatDateBR(selectedDate)}).
+                                            </span>
+                                        ) : (
+                                            <>
+                                                <div className="qcal-transfer-route">
+                                                    <span>{formatDateBR(selectedDate)}</span>
+                                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                                        <path d="M5 12h14" />
+                                                        <path d="m13 5 7 7-7 7" />
+                                                    </svg>
+                                                    <strong>{formatLongDatePT(transferTargetDate)}</strong>
+                                                </div>
+                                                <span className="qcal-transfer-preview-meta">
+                                                    {targetExistingUhs.length > 0
+                                                        ? `Destino já possui ${targetExistingUhs.length} UH${
+                                                              targetExistingUhs.length === 1 ? '' : 's'
+                                                          } programada${
+                                                              targetExistingUhs.length === 1 ? '' : 's'
+                                                          }.`
+                                                        : 'Dia de destino sem UHs programadas ainda.'}
+                                                    {duplicateTransferCount > 0
+                                                        ? ` ${duplicateTransferCount} UH${
+                                                              duplicateTransferCount === 1
+                                                                  ? ' já está'
+                                                                  : 's já estão'
+                                                          } no destino (sem duplicar).`
+                                                        : ''}
+                                                </span>
+                                            </>
+                                        )}
+                                    </div>
+                                ) : null}
+
+                                {alreadyDoneTransferCount > 0 ? (
+                                    <p className="qcal-transfer-note">
+                                        {alreadyDoneTransferCount === 1
+                                            ? '1 UH selecionada já foi vistoriada neste dia.'
+                                            : `${alreadyDoneTransferCount} UHs selecionadas já foram vistoriadas neste dia.`}{' '}
+                                        Apenas a programação será movida; o checklist salvo permanece
+                                        na data original.
+                                    </p>
+                                ) : null}
+
+                                <label className="qcal-transfer-checkbox">
+                                    <input
+                                        type="checkbox"
+                                        checked={navigateToTargetAfterTransfer}
+                                        onChange={(event) =>
+                                            setNavigateToTargetAfterTransfer(event.target.checked)
+                                        }
+                                        disabled={isSaving}
+                                    />
+                                    <span>Abrir o dia de destino após repassar</span>
+                                </label>
+                            </div>
+
+                            <div className="qcal-picker-footer">
+                                <button
+                                    type="button"
+                                    className="ghost-btn"
+                                    onClick={() => setIsTransferOpen(false)}
+                                    disabled={isSaving}
+                                >
+                                    Cancelar
+                                </button>
+                                <button
+                                    type="button"
+                                    className={`save-btn ${isSaving ? 'is-saving' : ''}`}
+                                    onClick={handleConfirmTransfer}
+                                    disabled={
+                                        isSaving ||
+                                        validTransferUhs.length === 0 ||
+                                        !transferTargetDate ||
+                                        transferTargetDate === selectedDate
+                                    }
+                                >
+                                    {isSaving
+                                        ? 'Repassando...'
+                                        : `Repassar ${validTransferUhs.length} UH${
+                                              validTransferUhs.length === 1 ? '' : 's'
+                                          }`}
+                                </button>
                             </div>
                         </div>
                     ) : (
@@ -894,19 +1303,34 @@ export function QualityCalendar({
                                                 </div>
                                             </div>
 
-                                            <button
-                                                type="button"
-                                                className="qcal-uh-remove"
-                                                onClick={() => handleRemoveUh(uh)}
-                                                disabled={isSaving}
-                                                aria-label={`Remover UH ${uh} da programação`}
-                                                title="Remover da programação"
-                                            >
-                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                                                    <line x1="18" y1="6" x2="6" y2="18" />
-                                                    <line x1="6" y1="6" x2="18" y2="18" />
-                                                </svg>
-                                            </button>
+                                            <div className="qcal-uh-actions">
+                                                <button
+                                                    type="button"
+                                                    className="qcal-uh-transfer"
+                                                    onClick={() => openTransfer([uh])}
+                                                    disabled={isSaving}
+                                                    aria-label={`Repassar UH ${uh} para outro dia`}
+                                                    title="Repassar para outro dia"
+                                                >
+                                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+                                                        <path d="M5 12h14" />
+                                                        <path d="m13 5 7 7-7 7" />
+                                                    </svg>
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className="qcal-uh-remove"
+                                                    onClick={() => handleRemoveUh(uh)}
+                                                    disabled={isSaving}
+                                                    aria-label={`Remover UH ${uh} da programação`}
+                                                    title="Remover da programação"
+                                                >
+                                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                                        <line x1="18" y1="6" x2="6" y2="18" />
+                                                        <line x1="6" y1="6" x2="18" y2="18" />
+                                                    </svg>
+                                                </button>
+                                            </div>
                                         </div>
                                     ))
                                 )}

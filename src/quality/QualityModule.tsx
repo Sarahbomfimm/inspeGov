@@ -60,6 +60,7 @@ interface QualityModuleProps {
     externalFilterRequest: { token: number; filter: QualityReportFilterPreset } | null
     onNavigate: (view: QualityView) => void
     onSaveSchedule: (date: string, uhs: string[]) => Promise<boolean>
+    onTransferSchedule: (fromDate: string, toDate: string, uhs: string[]) => Promise<boolean>
     onCreateRecord: (
         payload: Omit<
             QualityInspectionRecord,
@@ -367,6 +368,7 @@ export function QualityModule({
     externalFilterRequest,
     onNavigate,
     onSaveSchedule,
+    onTransferSchedule,
     onCreateRecord,
     onUpdateRecord,
     onToggleNonConformityStatus,
@@ -1268,6 +1270,7 @@ export function QualityModule({
                     schedules={schedules}
                     isSaving={isSavingSchedule}
                     onSaveSchedule={onSaveSchedule}
+                    onTransferSchedule={onTransferSchedule}
                     onNotify={onNotify}
                     formatDateBR={formatDateBR}
                     getNowValues={getNowValues}
