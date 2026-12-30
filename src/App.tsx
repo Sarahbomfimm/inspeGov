@@ -13,13 +13,25 @@ import {
     collection,
     deleteDoc,
     doc,
+    getDoc,
     onSnapshot,
     query,
+    setDoc,
     updateDoc,
     where,
     writeBatch,
+    type DocumentData,
+    type QuerySnapshot,
 } from 'firebase/firestore'
-import { auth, db, firebaseReady } from './firebase'
+import { auth, createAccountWithoutSignOut, db, firebaseReady } from './firebase'
+import { AdminPanel } from './admin/AdminPanel'
+import {
+    getPermissionsForRole,
+    isUserRole,
+    ROLE_METADATA,
+    type UserAccountRecord,
+    type UserRole,
+} from './admin/roles'
 import {
     ALL_QUALITY_ITEMS,
     evaluateQualityAnswers,
@@ -58,7 +70,7 @@ import {
 import './App.css'
 
 type HotelKey = 'praia' | 'express'
-type AppModule = 'governance' | 'quality'
+type AppModule = 'governance' | 'quality' | 'admin'
 type InspectionStatus = 'Conforme' | 'Retrabalho'
 type NoticeType = 'sucesso' | 'aviso' | 'info'
 type ViewStatusFilter = 'Todos' | InspectionStatus
@@ -218,8 +230,17 @@ const getStatusClassName = (status: InspectionStatus) =>
 const isReworkPending = (record: InspectionRecord) =>
     record.status === 'Retrabalho' && !record.reworkDone
 
-const getUserInitials = (email: string) => {
-    const [localPart] = email.split('@')
+const getUserInitials = (nameOrEmail: string) => {
+    const trimmed = nameOrEmail.trim()
+    if (!trimmed) return 'AD'
+    if (!trimmed.includes('@')) {
+        const parts = trimmed.split(/\s+/).filter(Boolean)
+        if (parts.length >= 2) {
+            return `${parts[0][0]}${parts[1][0]}`.toUpperCase()
+        }
+        return trimmed.replace(/[^a-zA-ZÀ-ÿ]/g, '').slice(0, 2).toUpperCase() || 'AD'
+    }
+    const [localPart] = trimmed.split('@')
     const raw = (localPart ?? '').replace(/[^a-zA-Z]/g, '').toUpperCase()
     return raw.slice(0, 2) || 'AD'
 }
@@ -276,6 +297,21 @@ const sanitizeQualityNonConformity = (
 const getFirebaseErrorMessage = (error: unknown, fallback: string) => {
     if (typeof error === 'object' && error !== null && 'code' in error) {
         const code = String((error as { code?: unknown }).code ?? '')
+        if (code === 'auth/email-already-in-use') {
+            return 'Este e-mail já está cadastrado no sistema.'
+        }
+        if (code === 'auth/invalid-email') {
+            return 'O e-mail informado é inválido.'
+        }
+        if (code === 'auth/weak-password') {
+            return 'A senha é muito fraca. Utilize pelo menos 6 caracteres.'
+        }
+        if (code === 'auth/operation-not-allowed') {
+            return 'Criação de contas por e-mail/senha não está habilitada no Firebase Auth.'
+        }
+        if (code === 'permission-denied') {
+            return 'Permissão negada no Firestore. Publique o arquivo firestore.rules no Console do Firebase (Firestore Database → Regras).'
+        }
         if (code) {
             return `${fallback} (${code})`
         }
@@ -351,11 +387,18 @@ function App() {
 
     const [isPageLoading, setIsPageLoading] = useState(true)
     const [isAuthLoading, setIsAuthLoading] = useState(true)
+    const [isProfileLoading, setIsProfileLoading] = useState(false)
     const [isRecordsLoading, setIsRecordsLoading] = useState(false)
     const [isSavingNewRecord, setIsSavingNewRecord] = useState(false)
     const [isSavingEdit, setIsSavingEdit] = useState(false)
     const [isLoggedIn, setIsLoggedIn] = useState(false)
     const [currentUser, setCurrentUser] = useState<User | null>(null)
+    const [currentUserProfile, setCurrentUserProfile] = useState<UserAccountRecord | null>(null)
+    const [adminAccounts, setAdminAccounts] = useState<UserAccountRecord[]>([])
+    const [isAdminAccountsLoading, setIsAdminAccountsLoading] = useState(false)
+    const [isCreatingAccount, setIsCreatingAccount] = useState(false)
+    const [updatingAccountUid, setUpdatingAccountUid] = useState<string | null>(null)
+    const [hasFirestoreRulesWarning, setHasFirestoreRulesWarning] = useState(false)
     const [loggedUserEmail, setLoggedUserEmail] = useState('')
     const [loginEmail, setLoginEmail] = useState('')
     const [loginPassword, setLoginPassword] = useState('')
@@ -854,8 +897,18 @@ function App() {
         }
     }, [activeModule, workspaceView, inspectionSection, activeGovDetailRecord])
 
-    const userDisplayName = useMemo(() => getUserDisplayName(loggedUserEmail), [loggedUserEmail])
-    const userInitials = useMemo(() => getUserInitials(loggedUserEmail), [loggedUserEmail])
+    const currentRole: UserRole = currentUserProfile?.role ?? 'qualidade'
+    const permissions = useMemo(() => getPermissionsForRole(currentRole), [currentRole])
+    const isAccountDeactivated = Boolean(currentUserProfile && !currentUserProfile.active)
+
+    const userDisplayName = useMemo(
+        () => currentUserProfile?.displayName?.trim() || getUserDisplayName(loggedUserEmail),
+        [currentUserProfile, loggedUserEmail],
+    )
+    const userInitials = useMemo(
+        () => getUserInitials(currentUserProfile?.displayName?.trim() || loggedUserEmail),
+        [currentUserProfile, loggedUserEmail],
+    )
 
     useEffect(() => {
         const timer = window.setTimeout(() => {
@@ -891,6 +944,171 @@ function App() {
 
     useEffect(() => {
         if (!db) {
+            setIsProfileLoading(false)
+            return
+        }
+
+        if (!currentUser) {
+            setCurrentUserProfile(null)
+            setAdminAccounts([])
+            setIsProfileLoading(false)
+            setHasFirestoreRulesWarning(false)
+            return
+        }
+
+        setIsProfileLoading(true)
+        const firestore = db
+        const userDocRef = doc(firestore, 'users', currentUser.uid)
+
+        const unsubscribe = onSnapshot(
+            userDocRef,
+            (snapshot) => {
+                if (snapshot.exists()) {
+                    const data = snapshot.data() as Record<string, unknown>
+                    const parsedRole: UserRole = isUserRole(data.role) ? data.role : 'governanca'
+                    setCurrentUserProfile({
+                        uid: currentUser.uid,
+                        email:
+                            typeof data.email === 'string' && data.email.trim()
+                                ? data.email.trim()
+                                : currentUser.email ?? '',
+                        displayName:
+                            typeof data.displayName === 'string' && data.displayName.trim()
+                                ? data.displayName.trim()
+                                : currentUser.displayName?.trim() ||
+                                  getUserDisplayName(currentUser.email ?? ''),
+                        role: parsedRole,
+                        active: data.active !== false,
+                        createdAt: typeof data.createdAt === 'string' ? data.createdAt : undefined,
+                        updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
+                        createdByEmail:
+                            typeof data.createdByEmail === 'string'
+                                ? data.createdByEmail
+                                : undefined,
+                        updatedByEmail:
+                            typeof data.updatedByEmail === 'string'
+                                ? data.updatedByEmail
+                                : undefined,
+                    })
+                    setIsProfileLoading(false)
+                    return
+                }
+
+                // Legacy account created prior to the Admin Panel -> auto-bootstrap as Qualidade (Admin)
+                const nowIso = new Date().toISOString()
+                const fallbackEmail = currentUser.email ?? ''
+                const fallbackName =
+                    currentUser.displayName?.trim() || getUserDisplayName(fallbackEmail)
+                const bootstrapProfile: UserAccountRecord = {
+                    uid: currentUser.uid,
+                    email: fallbackEmail,
+                    displayName: fallbackName,
+                    role: 'qualidade',
+                    active: true,
+                    createdAt: nowIso,
+                    updatedAt: nowIso,
+                    createdByEmail: fallbackEmail,
+                    updatedByEmail: fallbackEmail,
+                }
+                setCurrentUserProfile(bootstrapProfile)
+                setIsProfileLoading(false)
+                setDoc(userDocRef, bootstrapProfile, { merge: true }).catch(() => {
+                    setHasFirestoreRulesWarning(true)
+                })
+            },
+            (error) => {
+                const code =
+                    typeof error === 'object' && error !== null && 'code' in error
+                        ? String((error as { code?: unknown }).code ?? '')
+                        : ''
+                if (code === 'permission-denied') {
+                    setHasFirestoreRulesWarning(true)
+                }
+                const fallbackEmail = currentUser.email ?? ''
+                setCurrentUserProfile({
+                    uid: currentUser.uid,
+                    email: fallbackEmail,
+                    displayName:
+                        currentUser.displayName?.trim() || getUserDisplayName(fallbackEmail),
+                    role: 'qualidade',
+                    active: true,
+                })
+                setIsProfileLoading(false)
+            },
+        )
+
+        return () => unsubscribe()
+    }, [currentUser])
+
+    useEffect(() => {
+        if (!db || !currentUser || isProfileLoading || isAccountDeactivated || !permissions.canAccessAdmin) {
+            setAdminAccounts([])
+            setIsAdminAccountsLoading(false)
+            return
+        }
+
+        setIsAdminAccountsLoading(true)
+        const firestore = db
+        const unsubscribe = onSnapshot(
+            collection(firestore, 'users'),
+            (snapshot) => {
+                const list: UserAccountRecord[] = snapshot.docs.map((snapshotDoc) => {
+                    const data = snapshotDoc.data() as Record<string, unknown>
+                    const emailVal = typeof data.email === 'string' ? data.email : ''
+                    return {
+                        uid: snapshotDoc.id,
+                        email: emailVal,
+                        displayName:
+                            typeof data.displayName === 'string' && data.displayName.trim()
+                                ? data.displayName.trim()
+                                : getUserDisplayName(emailVal),
+                        role: isUserRole(data.role) ? data.role : 'governanca',
+                        active: data.active !== false,
+                        createdAt: typeof data.createdAt === 'string' ? data.createdAt : undefined,
+                        updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
+                        createdByEmail:
+                            typeof data.createdByEmail === 'string'
+                                ? data.createdByEmail
+                                : undefined,
+                        updatedByEmail:
+                            typeof data.updatedByEmail === 'string'
+                                ? data.updatedByEmail
+                                : undefined,
+                    }
+                })
+                setAdminAccounts(list)
+                setIsAdminAccountsLoading(false)
+            },
+            (error) => {
+                const code =
+                    typeof error === 'object' && error !== null && 'code' in error
+                        ? String((error as { code?: unknown }).code ?? '')
+                        : ''
+                if (code === 'permission-denied') {
+                    setHasFirestoreRulesWarning(true)
+                }
+                if (currentUserProfile) {
+                    setAdminAccounts([currentUserProfile])
+                }
+                setIsAdminAccountsLoading(false)
+            },
+        )
+
+        return () => unsubscribe()
+    }, [currentUser, isProfileLoading, isAccountDeactivated, permissions.canAccessAdmin, currentUserProfile])
+
+    useEffect(() => {
+        if (!permissions.canAccessAdmin && activeModule === 'admin') {
+            setActiveModule('governance')
+            setWorkspaceView('overview')
+        }
+        if (!permissions.canCreateQuality && activeModule === 'quality' && qualityView === 'register') {
+            setQualityView('report')
+        }
+    }, [permissions.canAccessAdmin, permissions.canCreateQuality, activeModule, qualityView])
+
+    useEffect(() => {
+        if (!db) {
             setIsRecordsLoading(false)
             return
         }
@@ -904,12 +1122,22 @@ function App() {
             return
         }
 
-        setIsRecordsLoading(true)
-        const recordsQuery = query(collection(db, 'inspections'), where('ownerId', '==', currentUser.uid))
+        if (isProfileLoading) {
+            return
+        }
 
-        const unsubscribe = onSnapshot(
-            recordsQuery,
-            (snapshot) => {
+        if (isAccountDeactivated) {
+            setRecords([])
+            setQualityRecords([])
+            setQualitySchedules([])
+            setIsRecordsLoading(false)
+            return
+        }
+
+        const firestore = db
+        setIsRecordsLoading(true)
+
+        const parseInspectionsSnapshot = (snapshot: QuerySnapshot<DocumentData>) => {
                 const nextRecords: InspectionRecord[] = []
                 const nextQualityRecords: QualityInspectionRecord[] = []
                 const nextQualitySchedules: QualityScheduleRecord[] = []
@@ -1120,15 +1348,47 @@ function App() {
                 localStorage.setItem(QUALITY_STORAGE_KEY, JSON.stringify(nextQualityRecords))
                 localStorage.setItem(QUALITY_SCHEDULE_STORAGE_KEY, JSON.stringify(nextQualitySchedules))
                 setIsRecordsLoading(false)
-            },
+        }
+
+        let fallbackUnsubscribe: (() => void) | null = null
+
+        const primaryUnsubscribe = onSnapshot(
+            collection(firestore, 'inspections'),
+            parseInspectionsSnapshot,
             (error) => {
+                const code =
+                    typeof error === 'object' && error !== null && 'code' in error
+                        ? String((error as { code?: unknown }).code ?? '')
+                        : ''
+                if (code === 'permission-denied') {
+                    setHasFirestoreRulesWarning(true)
+                    const fallbackQuery = query(
+                        collection(firestore, 'inspections'),
+                        where('ownerId', '==', currentUser.uid),
+                    )
+                    fallbackUnsubscribe = onSnapshot(
+                        fallbackQuery,
+                        parseInspectionsSnapshot,
+                        (fallbackError) => {
+                            pushNotification(
+                                getFirebaseErrorMessage(fallbackError, 'Falha ao carregar dados do Firebase.'),
+                                'aviso',
+                            )
+                            setIsRecordsLoading(false)
+                        },
+                    )
+                    return
+                }
                 pushNotification(getFirebaseErrorMessage(error, 'Falha ao carregar dados do Firebase.'), 'aviso')
                 setIsRecordsLoading(false)
             },
         )
 
-        return () => unsubscribe()
-    }, [currentUser, isAuthLoading])
+        return () => {
+            primaryUnsubscribe()
+            fallbackUnsubscribe?.()
+        }
+    }, [currentUser, isAuthLoading, isProfileLoading, isAccountDeactivated])
 
     useEffect(() => {
         if (!isLoggedIn) {
@@ -1136,14 +1396,14 @@ function App() {
             return
         }
 
-        if (!isRecordsLoading) {
+        if (!isRecordsLoading && !isProfileLoading) {
             const timer = window.setTimeout(() => {
                 setIsLoginTransition(false)
             }, 820)
 
             return () => window.clearTimeout(timer)
         }
-    }, [isLoggedIn, isRecordsLoading])
+    }, [isLoggedIn, isRecordsLoading, isProfileLoading])
 
     useEffect(() => {
         if (!isSidebarOpen) {
@@ -1720,6 +1980,11 @@ function App() {
             'id' | 'firestoreId' | 'ownerId' | 'recordType' | 'createdAt' | 'updatedAt' | 'createdByEmail' | 'updatedByEmail'
         >,
     ) => {
+        if (!permissions.canCreateQuality) {
+            pushNotification('Apenas contas com hierarquia Qualidade podem registrar checklists da Qualidade.', 'aviso')
+            return false
+        }
+
         if (!db) {
             pushNotification('Firebase não configurado para este ambiente.', 'aviso')
             return false
@@ -1778,6 +2043,11 @@ function App() {
             note: string
         },
     ) => {
+        if (!permissions.canEditQuality) {
+            pushNotification('Apenas contas com hierarquia Qualidade podem editar auditorias da Qualidade.', 'aviso')
+            return false
+        }
+
         if (!db || !record.firestoreId) {
             pushNotification('Registro da qualidade sem referência para atualização.', 'aviso')
             return false
@@ -1816,6 +2086,15 @@ function App() {
         nextStatus: QualityReinspectionStatus,
         closingNote?: string,
     ) => {
+        if (nextStatus === 'OK' && !permissions.canMarkQualityReinspectionDone) {
+            pushNotification('Você não tem permissão para concluir esta reinspeção.', 'aviso')
+            return
+        }
+        if (nextStatus === 'Pendente' && !permissions.canReopenQualityReinspection) {
+            pushNotification('Apenas contas com hierarquia Qualidade podem reabrir uma reinspeção concluída.', 'aviso')
+            return
+        }
+
         if (!db || !record.firestoreId) {
             pushNotification('Registro da qualidade sem referência para atualização.', 'aviso')
             return
@@ -1862,6 +2141,11 @@ function App() {
     }
 
     const handleSaveQualitySchedule = async (targetDate: string, uhs: string[]) => {
+        if (!permissions.canManageQualityCalendar) {
+            pushNotification('Apenas contas com hierarquia Qualidade podem alterar o calendário.', 'aviso')
+            return false
+        }
+
         if (!db) {
             pushNotification('Firebase não configurado para este ambiente.', 'aviso')
             return false
@@ -1934,6 +2218,11 @@ function App() {
         toDate: string,
         uhsToTransfer: string[],
     ) => {
+        if (!permissions.canManageQualityCalendar) {
+            pushNotification('Apenas contas com hierarquia Qualidade podem repassar UHs no calendário.', 'aviso')
+            return false
+        }
+
         if (!db) {
             pushNotification('Firebase não configurado para este ambiente.', 'aviso')
             return false
@@ -2089,9 +2378,141 @@ function App() {
         setInspectionSection('report')
     }
 
+    const handleAdminCreateAccount = async (payload: {
+        displayName: string
+        email: string
+        password: string
+        role: UserRole
+    }) => {
+        if (!permissions.canAccessAdmin) {
+            pushNotification('Acesso restrito ao perfil Qualidade.', 'aviso')
+            return false
+        }
+        if (!db || !currentUser) {
+            pushNotification('Sessão ou Firebase indisponível para criar conta.', 'aviso')
+            return false
+        }
+
+        setIsCreatingAccount(true)
+        const firestore = db
+        try {
+            const created = await createAccountWithoutSignOut(
+                payload.email,
+                payload.password,
+                payload.displayName,
+                async ({ uid, email, alreadyExistedInAuth }) => {
+                    const targetUserRef = doc(firestore, 'users', uid)
+                    if (alreadyExistedInAuth) {
+                        const existingProfileSnap = await getDoc(targetUserRef)
+                        if (existingProfileSnap.exists()) {
+                            throw { code: 'auth/email-already-in-use' }
+                        }
+                    }
+
+                    const nowIso = new Date().toISOString()
+                    const accountDoc: UserAccountRecord = {
+                        uid,
+                        email,
+                        displayName: payload.displayName.trim(),
+                        role: payload.role,
+                        active: true,
+                        createdAt: nowIso,
+                        updatedAt: nowIso,
+                        createdByEmail: currentUser.email ?? '',
+                        updatedByEmail: currentUser.email ?? '',
+                    }
+                    await setDoc(targetUserRef, accountDoc)
+                },
+            )
+            pushNotification(
+                `Conta ${created.email} criada com hierarquia ${ROLE_METADATA[payload.role].label}.`,
+                'sucesso',
+            )
+            return true
+        } catch (error) {
+            const code =
+                typeof error === 'object' && error !== null && 'code' in error
+                    ? String((error as { code?: unknown }).code ?? '')
+                    : ''
+            if (code === 'permission-denied') {
+                setHasFirestoreRulesWarning(true)
+            }
+            pushNotification(
+                getFirebaseErrorMessage(error, 'Não foi possível criar a conta.'),
+                'aviso',
+            )
+            return false
+        } finally {
+            setIsCreatingAccount(false)
+        }
+    }
+
+    const handleAdminUpdateAccount = async (
+        uid: string,
+        updates: {
+            displayName?: string
+            role?: UserRole
+            active?: boolean
+        },
+    ) => {
+        if (!permissions.canAccessAdmin) {
+            pushNotification('Acesso restrito ao perfil Qualidade.', 'aviso')
+            return false
+        }
+        if (!db || !currentUser) {
+            pushNotification('Sessão ou Firebase indisponível para atualizar conta.', 'aviso')
+            return false
+        }
+
+        setUpdatingAccountUid(uid)
+        try {
+            const nowIso = new Date().toISOString()
+            await updateDoc(doc(db, 'users', uid), {
+                ...updates,
+                updatedAt: nowIso,
+                updatedByEmail: currentUser.email ?? '',
+            })
+            pushNotification('Conta atualizada com sucesso.', 'sucesso')
+            return true
+        } catch (error) {
+            pushNotification(
+                getFirebaseErrorMessage(error, 'Não foi possível atualizar a conta.'),
+                'aviso',
+            )
+            return false
+        } finally {
+            setUpdatingAccountUid(null)
+        }
+    }
+
+    const handleAdminSendPasswordReset = async (targetEmail: string) => {
+        if (!permissions.canAccessAdmin || !auth) {
+            pushNotification('Não foi possível enviar o e-mail de redefinição.', 'aviso')
+            return
+        }
+
+        try {
+            await sendPasswordResetEmail(auth, targetEmail)
+            pushNotification(`E-mail de redefinição enviado para ${targetEmail}.`, 'sucesso')
+        } catch (error) {
+            pushNotification(
+                getFirebaseErrorMessage(error, 'Falha ao enviar redefinição de senha.'),
+                'aviso',
+            )
+        }
+    }
+
     const requestDeleteRecord = (recordId?: string) => {
         if (!recordId) {
             pushNotification('Registro sem referência no Firebase.', 'aviso')
+            return
+        }
+
+        const isQualityTarget =
+            qualityRecords.some((rec) => rec.firestoreId === recordId) ||
+            qualitySchedules.some((sch) => sch.firestoreId === recordId)
+        if (isQualityTarget && !permissions.canDeleteQuality) {
+            pushNotification('Apenas contas com hierarquia Qualidade podem excluir auditorias da Qualidade.', 'aviso')
             return
         }
 
@@ -2120,6 +2541,15 @@ function App() {
         const firestore = db
 
         if (confirmDialog.action === 'excluir' && confirmDialog.recordId) {
+            const isQualityTarget =
+                qualityRecords.some((rec) => rec.firestoreId === confirmDialog.recordId) ||
+                qualitySchedules.some((sch) => sch.firestoreId === confirmDialog.recordId)
+            if (isQualityTarget && !permissions.canDeleteQuality) {
+                pushNotification('Apenas contas com hierarquia Qualidade podem excluir auditorias da Qualidade.', 'aviso')
+                closeConfirmDialog()
+                return
+            }
+
             try {
                 await deleteDoc(doc(firestore, 'inspections', confirmDialog.recordId))
 
@@ -2393,8 +2823,21 @@ function App() {
     }
 
     const navigateToQualityRegister = () => {
+        if (!permissions.canCreateQuality) {
+            pushNotification('Apenas contas com hierarquia Qualidade podem registrar novos checklists.', 'aviso')
+            return
+        }
         setActiveModule('quality')
         setQualityView('register')
+        setIsSidebarOpen(false)
+    }
+
+    const navigateToAdmin = () => {
+        if (!permissions.canAccessAdmin) {
+            pushNotification('Acesso ao Painel Admin restrito ao perfil Qualidade.', 'aviso')
+            return
+        }
+        setActiveModule('admin')
         setIsSidebarOpen(false)
     }
 
@@ -2595,13 +3038,13 @@ function App() {
         )
     }
 
-    if (isPageLoading || isAuthLoading || (isLoggedIn && isRecordsLoading)) {
+    if (isPageLoading || isAuthLoading || (isLoggedIn && (isProfileLoading || isRecordsLoading))) {
         return (
             <div className="loading-panel" aria-live="polite">
                 <div className="loading-content">
                     <div className="loading-spinner-large" />
                     <h2>InspeGov</h2>
-                    <p>{isPageLoading || isAuthLoading ? 'Validando acesso seguro...' : 'Carregando seus registros...'}</p>
+                    <p>{isPageLoading || isAuthLoading || isProfileLoading ? 'Validando acesso seguro...' : 'Carregando seus registros...'}</p>
                 </div>
             </div>
         )
@@ -2716,6 +3159,28 @@ function App() {
         )
     }
 
+    if (isLoggedIn && isAccountDeactivated) {
+        return (
+            <div className="loading-panel" aria-live="polite">
+                <div className="loading-content admin-deactivated-card">
+                    <span className="admin-deactivated-icon" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <circle cx="12" cy="12" r="10" />
+                            <line x1="4.93" y1="4.93" x2="19.07" y2="19.07" />
+                        </svg>
+                    </span>
+                    <h2>Acesso desativado</h2>
+                    <p>
+                        A conta <strong>{loggedUserEmail}</strong> foi desativada por um administrador da Qualidade. Entre em contato com a gestão caso precise reativar seu acesso.
+                    </p>
+                    <button type="button" className="save-btn" onClick={handleLogout}>
+                        Sair da conta
+                    </button>
+                </div>
+            </div>
+        )
+    }
+
     if (!selectedHotel) {
         return (
             <div className="hotel-picker-shell">
@@ -2737,7 +3202,11 @@ function App() {
                         <p className="kicker">InspeGov</p>
                         <h1>Selecione a unidade</h1>
                         <p className="hotel-picker-subtitle">
-                            Bem-vindo, <strong>{userDisplayName}</strong>. Escolha a unidade que deseja gerenciar.
+                            Bem-vindo, <strong>{userDisplayName}</strong>{' '}
+                            <span className={`role-badge role-${permissions.role}`}>
+                                {permissions.roleLabel}
+                            </span>
+                            . Escolha a unidade que deseja gerenciar.
                         </p>
                     </div>
 
@@ -2781,9 +3250,23 @@ function App() {
                         </button>
                     </div>
 
-                    <button type="button" className="ghost-btn hotel-picker-logout" onClick={handleLogout}>
-                        Sair da conta
-                    </button>
+                    <div className="hotel-picker-footer-actions">
+                        {permissions.canAccessAdmin ? (
+                            <button
+                                type="button"
+                                className="ghost-btn hotel-picker-admin-btn"
+                                onClick={() => {
+                                    setSelectedHotel('praia')
+                                    setActiveModule('admin')
+                                }}
+                            >
+                                Painel Admin · Contas e Hierarquia
+                            </button>
+                        ) : null}
+                        <button type="button" className="ghost-btn hotel-picker-logout" onClick={handleLogout}>
+                            Sair da conta
+                        </button>
+                    </div>
                 </div>
             </div>
         )
@@ -3023,22 +3506,45 @@ function App() {
                             ) : null}
                         </button>
 
-                        <button
-                            type="button"
-                            className={activeModule === 'quality' && qualityView === 'register' ? 'quick-link active' : 'quick-link'}
-                            onClick={navigateToQualityRegister}
-                        >
-                            <span className="quick-link-icon" aria-hidden="true">
-                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                                    <rect x="4" y="4" width="16" height="16" rx="3" />
-                                    <path d="M8 9h8" />
-                                    <path d="M8 13h5" />
-                                    <path d="M8 17h3" />
-                                </svg>
-                            </span>
-                            <span className="quick-link-label">Checklist UH</span>
-                        </button>
+                        {permissions.canCreateQuality ? (
+                            <button
+                                type="button"
+                                className={activeModule === 'quality' && qualityView === 'register' ? 'quick-link active' : 'quick-link'}
+                                onClick={navigateToQualityRegister}
+                            >
+                                <span className="quick-link-icon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                                        <rect x="4" y="4" width="16" height="16" rx="3" />
+                                        <path d="M8 9h8" />
+                                        <path d="M8 13h5" />
+                                        <path d="M8 17h3" />
+                                    </svg>
+                                </span>
+                                <span className="quick-link-label">Checklist UH</span>
+                            </button>
+                        ) : null}
                     </div>
+
+                    {permissions.canAccessAdmin ? (
+                        <div className="sidebar-section-group">
+                            <p className="sidebar-section-title">ADMINISTRAÇÃO</p>
+                            <button
+                                type="button"
+                                className={activeModule === 'admin' ? 'quick-link active' : 'quick-link'}
+                                onClick={navigateToAdmin}
+                            >
+                                <span className="quick-link-icon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                                        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                                    </svg>
+                                </span>
+                                <span className="quick-link-label">Painel Admin</span>
+                                {adminAccounts.length > 0 ? (
+                                    <span className="nav-counter">{adminAccounts.length}</span>
+                                ) : null}
+                            </button>
+                        </div>
+                    ) : null}
 
                     <div className="sidebar-section-group">
                         <p className="sidebar-section-title">UNIDADES</p>
@@ -3070,7 +3576,12 @@ function App() {
                         <div className="user-profile-sidebar">
                             <div className="avatar">{userInitials}</div>
                             <div className="user-info-sidebar">
-                                <strong>{userDisplayName}</strong>
+                                <div className="user-info-name-row">
+                                    <strong>{userDisplayName}</strong>
+                                    <span className={`role-badge role-${permissions.role}`}>
+                                        {permissions.roleLabel}
+                                    </span>
+                                </div>
                                 <span>{loggedUserEmail || 'Unidade Central'}</span>
                             </div>
                         </div>
@@ -3087,43 +3598,75 @@ function App() {
                     <div className="braver-header-top">
                         <div className="braver-header-copy">
                             <h1 className="braver-header-title">
-                                <span>{selectedHotelName}</span>
+                                <span>
+                                    {activeModule === 'admin' ? 'Painel Administrativo' : selectedHotelName}
+                                </span>
                                 <span className="braver-hotel-icon" aria-hidden="true">
-                                    <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                                        <rect x="4" y="3" width="16" height="18" rx="3.5" stroke="currentColor" strokeWidth="2.4" />
-                                        <path d="M9 21V16.5C9 15.6716 9.67157 15 10.5 15H13.5C14.3284 15 15 15.6716 15 16.5V21" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
-                                        <path d="M8.5 7.5H10" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
-                                        <path d="M14 7.5H15.5" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
-                                        <path d="M8.5 11H10" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
-                                        <path d="M14 11H15.5" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
-                                    </svg>
+                                    {activeModule === 'admin' ? (
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                                        </svg>
+                                    ) : (
+                                        <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                                            <rect x="4" y="3" width="16" height="18" rx="3.5" stroke="currentColor" strokeWidth="2.4" />
+                                            <path d="M9 21V16.5C9 15.6716 9.67157 15 10.5 15H13.5C14.3284 15 15 15.6716 15 16.5V21" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+                                            <path d="M8.5 7.5H10" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+                                            <path d="M14 7.5H15.5" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+                                            <path d="M8.5 11H10" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+                                            <path d="M14 11H15.5" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+                                        </svg>
+                                    )}
                                 </span>
                             </h1>
                             <p className="braver-header-sub">
-                                {activeModule === 'quality'
-                                    ? `Inspeção da Qualidade · ${currentMonthLabel}`
-                                    : `Governança operacional · ${currentMonthLabel}`}
+                                {activeModule === 'admin'
+                                    ? `Contas, perfis e hierarquia de acesso · ${adminAccounts.length} conta(s)`
+                                    : activeModule === 'quality'
+                                      ? `Inspeção da Qualidade · ${currentMonthLabel}`
+                                      : `Governança operacional · ${currentMonthLabel}`}
                             </p>
                         </div>
                         <div className="braver-header-actions">
+                            <span className={`role-badge role-${permissions.role} header-role-badge`}>
+                                {permissions.roleLabel}
+                            </span>
                             <div className="braver-avatar-cluster" aria-label="Equipe e unidade">
                                 <span className="avatar-pill">{userInitials}</span>
                                 <span className="avatar-pill purple">
-                                    {activeModule === 'quality' ? currentMonthQualityRecords.length : monthStats.total}
+                                    {activeModule === 'admin'
+                                        ? adminAccounts.length
+                                        : activeModule === 'quality'
+                                          ? currentMonthQualityRecords.length
+                                          : monthStats.total}
                                 </span>
                             </div>
-                            <button
-                                type="button"
-                                className="braver-circle-add"
-                                onClick={activeModule === 'quality' ? navigateToQualityRegister : navigateToInspectionRegister}
-                                title={activeModule === 'quality' ? 'Novo checklist da qualidade' : 'Registrar nova inspeção'}
-                                aria-label={activeModule === 'quality' ? 'Novo checklist da qualidade' : 'Registrar nova inspeção'}
-                            >
-                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                    <line x1="12" y1="5" x2="12" y2="19" />
-                                    <line x1="5" y1="12" x2="19" y2="12" />
-                                </svg>
-                            </button>
+                            {activeModule !== 'admin' &&
+                            (activeModule !== 'quality' || permissions.canCreateQuality) ? (
+                                <button
+                                    type="button"
+                                    className="braver-circle-add"
+                                    onClick={
+                                        activeModule === 'quality'
+                                            ? navigateToQualityRegister
+                                            : navigateToInspectionRegister
+                                    }
+                                    title={
+                                        activeModule === 'quality'
+                                            ? 'Novo checklist da qualidade'
+                                            : 'Registrar nova inspeção'
+                                    }
+                                    aria-label={
+                                        activeModule === 'quality'
+                                            ? 'Novo checklist da qualidade'
+                                            : 'Registrar nova inspeção'
+                                    }
+                                >
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                        <line x1="12" y1="5" x2="12" y2="19" />
+                                        <line x1="5" y1="12" x2="19" y2="12" />
+                                    </svg>
+                                </button>
+                            ) : null}
                             <button type="button" className="theme-toggle desktop-only-toggle" onClick={toggleTheme} aria-label="Alternar tema">
                                 {theme === 'light' ? (
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
@@ -3178,7 +3721,7 @@ function App() {
                                 Registrar
                             </button>
                         </nav>
-                    ) : (
+                    ) : activeModule === 'quality' ? (
                         <nav className="braver-tabs" aria-label="Navegação da qualidade">
                             <button
                                 type="button"
@@ -3229,41 +3772,62 @@ function App() {
                                     <span className="braver-tab-badge">{todayPendingScheduleCount}</span>
                                 ) : null}
                             </button>
-                            <button
-                                type="button"
-                                className={qualityView === 'register' ? 'braver-tab active' : 'braver-tab'}
-                                onClick={navigateToQualityRegister}
-                            >
-                                Novo Checklist
-                            </button>
+                            {permissions.canCreateQuality ? (
+                                <button
+                                    type="button"
+                                    className={qualityView === 'register' ? 'braver-tab active' : 'braver-tab'}
+                                    onClick={navigateToQualityRegister}
+                                >
+                                    Novo Checklist
+                                </button>
+                            ) : null}
                         </nav>
-                    )}
+                    ) : null}
                 </section>
 
                 <main
                     className={`content-grid ${
-                        activeModule === 'quality'
-                            ? qualityView === 'overview'
-                                ? 'view-overview'
-                                : qualityView === 'report'
+                        activeModule === 'admin'
+                            ? 'view-admin'
+                            : activeModule === 'quality'
+                              ? qualityView === 'overview'
+                                  ? 'view-overview'
+                                  : qualityView === 'report'
                                     ? 'view-inspections-report'
                                     : qualityView === 'checklist-detail' || qualityView === 'nc-detail'
-                                        ? 'view-quality-detail'
-                                        : qualityView === 'calendar'
-                                            ? 'view-quality-calendar'
-                                            : 'view-quality-register'
-                            : workspaceView === 'overview'
+                                      ? 'view-quality-detail'
+                                      : qualityView === 'calendar'
+                                        ? 'view-quality-calendar'
+                                        : 'view-quality-register'
+                              : workspaceView === 'overview'
                                 ? 'view-overview'
                                 : inspectionSection === 'report'
-                                    ? 'view-inspections-report'
-                                    : inspectionSection === 'checklist-detail'
-                                        ? 'view-quality-detail'
-                                        : 'view-inspections-register'
+                                  ? 'view-inspections-report'
+                                  : inspectionSection === 'checklist-detail'
+                                    ? 'view-quality-detail'
+                                    : 'view-inspections-register'
                     }`}
                 >
+                {activeModule === 'admin' && permissions.canAccessAdmin ? (
+                    <AdminPanel
+                        accounts={adminAccounts}
+                        currentUserUid={currentUser?.uid ?? ''}
+                        isLoading={isAdminAccountsLoading}
+                        isCreating={isCreatingAccount}
+                        updatingUid={updatingAccountUid}
+                        hasFirestoreRulesWarning={hasFirestoreRulesWarning}
+                        onCreateAccount={handleAdminCreateAccount}
+                        onUpdateAccount={handleAdminUpdateAccount}
+                        onSendPasswordReset={handleAdminSendPasswordReset}
+                        onNotify={pushNotification}
+                        formatDateTimeBR={formatDateTimeBR}
+                    />
+                ) : null}
+
                 {activeModule === 'quality' ? (
                     <QualityModule
                         view={qualityView}
+                        permissions={permissions}
                         selectedHotel={selectedHotel}
                         rooms={rooms}
                         records={filteredQualityRecords}
@@ -4205,7 +4769,9 @@ function App() {
                 </footer>
             </div>
 
-            {!(
+            {activeModule !== 'admin' &&
+            !(activeModule === 'quality' && !permissions.canCreateQuality) &&
+            !(
                 (activeModule === 'governance' &&
                     workspaceView === 'inspections' &&
                     (inspectionSection === 'register' || inspectionSection === 'checklist-detail')) ||
@@ -4276,23 +4842,39 @@ function App() {
                     </span>
                     <span>{activeModule === 'quality' ? 'Auditorias' : 'Relatório'}</span>
                 </button>
-                <button
-                    type="button"
-                    className={
-                        (activeModule === 'governance' && workspaceView === 'inspections' && inspectionSection === 'register') ||
-                        (activeModule === 'quality' && qualityView === 'register')
-                            ? 'mobile-nav-item active'
-                            : 'mobile-nav-item'
-                    }
-                    onClick={activeModule === 'quality' ? navigateToQualityRegister : navigateToInspectionRegister}
-                >
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                        <circle cx="12" cy="12" r="9" />
-                        <line x1="12" y1="8" x2="12" y2="16" />
-                        <line x1="8" y1="12" x2="16" y2="12" />
-                    </svg>
-                    <span>{activeModule === 'quality' ? 'Checklist' : 'Registrar'}</span>
-                </button>
+                {activeModule === 'quality' ? (
+                    permissions.canCreateQuality ? (
+                        <button
+                            type="button"
+                            className={qualityView === 'register' ? 'mobile-nav-item active' : 'mobile-nav-item'}
+                            onClick={navigateToQualityRegister}
+                        >
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                                <circle cx="12" cy="12" r="9" />
+                                <line x1="12" y1="8" x2="12" y2="16" />
+                                <line x1="8" y1="12" x2="16" y2="12" />
+                            </svg>
+                            <span>Checklist</span>
+                        </button>
+                    ) : null
+                ) : (
+                    <button
+                        type="button"
+                        className={
+                            activeModule === 'governance' && workspaceView === 'inspections' && inspectionSection === 'register'
+                                ? 'mobile-nav-item active'
+                                : 'mobile-nav-item'
+                        }
+                        onClick={navigateToInspectionRegister}
+                    >
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                            <circle cx="12" cy="12" r="9" />
+                            <line x1="12" y1="8" x2="12" y2="16" />
+                            <line x1="8" y1="12" x2="16" y2="12" />
+                        </svg>
+                        <span>Registrar</span>
+                    </button>
+                )}
                 {activeModule === 'quality' ? (
                     <button
                         type="button"
@@ -4311,6 +4893,17 @@ function App() {
                             ) : null}
                         </span>
                         <span>Calendário</span>
+                    </button>
+                ) : permissions.canAccessAdmin ? (
+                    <button
+                        type="button"
+                        className={activeModule === 'admin' ? 'mobile-nav-item active' : 'mobile-nav-item'}
+                        onClick={navigateToAdmin}
+                    >
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                        </svg>
+                        <span>Admin</span>
                     </button>
                 ) : (
                     <button

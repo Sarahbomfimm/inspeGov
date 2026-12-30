@@ -1,0 +1,96 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function hasUserDoc() {
+      return isSignedIn() && exists(userPath(request.auth.uid));
+    }
+
+    function currentUserData() {
+      return get(userPath(request.auth.uid)).data;
+    }
+
+    function isActiveUser() {
+      return isSignedIn() && (!hasUserDoc() || currentUserData().get('active', true) != false);
+    }
+
+    // Contas legadas (sem documento em /users ainda) ou contas com role == 'qualidade'
+    function isQualityRole() {
+      return isActiveUser() && (!hasUserDoc() || currentUserData().get('role', '') == 'qualidade');
+    }
+
+    function isGovernanceRole() {
+      return isActiveUser() && hasUserDoc() && currentUserData().get('role', '') == 'governanca';
+    }
+
+    // ── Perfis e Hierarquia de Usuários ──
+    match /users/{userId} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isQualityRole());
+      allow create: if isQualityRole()
+        || (isSignedIn() && request.auth.uid == userId && !hasUserDoc());
+      allow update, delete: if isQualityRole();
+    }
+
+    // ── Inspeções de Governança, Auditorias da Qualidade e Calendário ──
+    match /inspections/{docId} {
+      // Todos os usuários ativos (Qualidade e Governança) visualizam os registros compartilhados
+      allow read: if isActiveUser();
+
+      // Criação:
+      // - Qualidade: pode criar em todos os módulos
+      // - Governança: pode criar apenas registros de Governança (não 'quality' nem 'quality-schedule')
+      allow create: if isQualityRole()
+        || (
+          isGovernanceRole()
+          && request.resource.data.get('recordType', '') != 'quality'
+          && request.resource.data.get('recordType', '') != 'quality-schedule'
+        );
+
+      // Atualização:
+      // - Qualidade: pode atualizar qualquer registro em todos os módulos
+      // - Governança:
+      //     * Governança: acesso total
+      //     * Qualidade (auditoria): SOMENTE atualizar nonConformities/updatedAt/updatedByEmail (marcar reinspeção feita)
+      //     * Qualidade (calendário): bloqueado
+      allow update: if isQualityRole()
+        || (
+          isGovernanceRole()
+          && resource.data.get('recordType', '') != 'quality'
+          && resource.data.get('recordType', '') != 'quality-schedule'
+          && request.resource.data.get('recordType', '') != 'quality'
+          && request.resource.data.get('recordType', '') != 'quality-schedule'
+        )
+        || (
+          isGovernanceRole()
+          && resource.data.get('recordType', '') == 'quality'
+          && request.resource.data.get('recordType', '') == 'quality'
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['nonConformities', 'updatedAt', 'updatedByEmail'])
+        );
+
+      // Exclusão:
+      // - Qualidade: pode excluir em todos os módulos
+      // - Governança: pode excluir apenas no módulo de Governança
+      allow delete: if isQualityRole()
+        || (
+          isGovernanceRole()
+          && resource.data.get('recordType', '') != 'quality'
+          && resource.data.get('recordType', '') != 'quality-schedule'
+        );
+    }
+
+    // ── Solicitações de Recuperação de Senha ──
+    match /passwordRecoveryRequests/{docId} {
+      allow create: if true;
+      allow read, update, delete: if isQualityRole();
+    }
+  }
+}

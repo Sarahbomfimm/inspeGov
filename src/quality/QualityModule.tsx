@@ -23,6 +23,7 @@ import {
     ReinspectionClosingModal,
     type ReinspectionClosingModalItem,
 } from '../ReinspectionClosingModal'
+import type { UserPermissions } from '../admin/roles'
 
 export type QualityView =
     | 'overview'
@@ -48,6 +49,7 @@ export interface QualityReportFilterPreset {
 
 interface QualityModuleProps {
     view: QualityView
+    permissions: UserPermissions
     selectedHotel: 'praia' | 'express'
     rooms: string[]
     records: QualityInspectionRecord[]
@@ -356,6 +358,7 @@ export function UhCombobox({ id, value, rooms, onChange, required = false }: UhC
 
 export function QualityModule({
     view,
+    permissions,
     selectedHotel,
     rooms,
     records,
@@ -381,6 +384,13 @@ export function QualityModule({
     downloadBlob,
 }: QualityModuleProps) {
     const initialNow = useMemo(() => getNowValues(), [getNowValues])
+
+    const canCreate = permissions.canCreateQuality
+    const canEdit = permissions.canEditQuality
+    const canDelete = permissions.canDeleteQuality
+    const canManageCalendar = permissions.canManageQualityCalendar
+    const canMarkReinspectionDone = permissions.canMarkQualityReinspectionDone
+    const canReopenReinspection = permissions.canReopenQualityReinspection
 
     // ── Registration form state ──
     const [uh, setUh] = useState(rooms[0] ?? '')
@@ -838,6 +848,10 @@ export function QualityModule({
 
     // ── Edit modal handlers ──
     const openEditModal = (record: QualityInspectionRecord) => {
+        if (!canEdit) {
+            onNotify('Apenas contas com hierarquia Qualidade podem editar auditorias.', 'aviso')
+            return
+        }
         setEditingRecord(record)
         setEditUh(record.uh)
         setEditInspector(record.inspector)
@@ -1269,6 +1283,7 @@ export function QualityModule({
                     records={records}
                     schedules={schedules}
                     isSaving={isSavingSchedule}
+                    readOnly={!canManageCalendar}
                     onSaveSchedule={onSaveSchedule}
                     onTransferSchedule={onTransferSchedule}
                     onNotify={onNotify}
@@ -1451,7 +1466,27 @@ export function QualityModule({
             {/* ══════════════════════════════════════════════════
                 REGISTER VIEW (CHECKLIST + NÃO CONFORMIDADES)
                ══════════════════════════════════════════════════ */}
-            {view === 'register' ? (
+            {view === 'register' && !canCreate ? (
+                <section className="panel quality-restricted-panel">
+                    <div className="empty-state">
+                        <p>
+                            <strong>Acesso restrito ao perfil Qualidade</strong>
+                        </p>
+                        <p>
+                            Contas com hierarquia Governança podem visualizar auditorias da Qualidade e concluir reinspeções pendentes, mas não podem registrar novos checklists da Qualidade.
+                        </p>
+                        <button
+                            type="button"
+                            className="ghost-btn"
+                            onClick={() => onNavigate('report')}
+                        >
+                            Ir para Auditorias & NCs
+                        </button>
+                    </div>
+                </section>
+            ) : null}
+
+            {view === 'register' && canCreate ? (
                 <section className="panel form-panel quality-form-panel">
                     <div className="panel-header quality-form-header">
                         <div className="quality-form-header-left">
@@ -2100,23 +2135,54 @@ export function QualityModule({
                                                 </button>
                                             </div>
 
-                                            <div className="card-actions">
-                                                <button
-                                                    type="button"
-                                                    className="card-btn"
-                                                    onClick={() => openEditModal(record)}
-                                                >
-                                                    Editar
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    className="card-btn danger"
-                                                    onClick={() => onRequestDelete(record.firestoreId)}
-                                                    disabled={!record.firestoreId}
-                                                >
-                                                    Excluir
-                                                </button>
-                                            </div>
+                                            {canEdit || canDelete ? (
+                                                <div className="card-actions">
+                                                    {canEdit ? (
+                                                        <button
+                                                            type="button"
+                                                            className="card-btn"
+                                                            onClick={() => openEditModal(record)}
+                                                        >
+                                                            Editar
+                                                        </button>
+                                                    ) : null}
+                                                    {canDelete ? (
+                                                        <button
+                                                            type="button"
+                                                            className="card-btn danger"
+                                                            onClick={() => onRequestDelete(record.firestoreId)}
+                                                            disabled={!record.firestoreId}
+                                                        >
+                                                            Excluir
+                                                        </button>
+                                                    ) : null}
+                                                </div>
+                                            ) : isPending && canMarkReinspectionDone ? (
+                                                <div className="card-actions">
+                                                    <button
+                                                        type="button"
+                                                        className="card-btn highlight"
+                                                        disabled={!record.firestoreId}
+                                                        onClick={() => {
+                                                            const pendingNcs = record.nonConformities.filter(
+                                                                (nc) => nc.reinspectionStatus === 'Pendente',
+                                                            )
+                                                            if (pendingNcs.length === 1) {
+                                                                setClosingModal({
+                                                                    mode: 'toggle-nc',
+                                                                    record,
+                                                                    nc: pendingNcs[0],
+                                                                    note: pendingNcs[0].reinspectionClosingNote ?? '',
+                                                                })
+                                                            } else {
+                                                                openRecordDetailPage(record, 'nc-detail')
+                                                            }
+                                                        }}
+                                                    >
+                                                        Marcar reinspeção feita
+                                                    </button>
+                                                </div>
+                                            ) : null}
                                         </div>
                                     </article>
                                 )
@@ -2174,13 +2240,15 @@ export function QualityModule({
                                     <span>Ver Não Conformidades</span>
                                     <span className="quality-detail-nav-count">{detailNcCount}</span>
                                 </button>
-                                <button
-                                    type="button"
-                                    className="ghost-btn"
-                                    onClick={() => openEditModal(activeDetailRecord)}
-                                >
-                                    Editar
-                                </button>
+                                {canEdit ? (
+                                    <button
+                                        type="button"
+                                        className="ghost-btn"
+                                        onClick={() => openEditModal(activeDetailRecord)}
+                                    >
+                                        Editar
+                                    </button>
+                                ) : null}
                             </div>
                         </div>
 
@@ -2381,13 +2449,15 @@ export function QualityModule({
                                     </svg>
                                     <span>Ver Checklist Completo</span>
                                 </button>
-                                <button
-                                    type="button"
-                                    className="ghost-btn"
-                                    onClick={() => openEditModal(activeDetailRecord)}
-                                >
-                                    Editar
-                                </button>
+                                {canEdit ? (
+                                    <button
+                                        type="button"
+                                        className="ghost-btn"
+                                        onClick={() => openEditModal(activeDetailRecord)}
+                                    >
+                                        Editar
+                                    </button>
+                                ) : null}
                             </div>
                         </div>
 
@@ -2558,34 +2628,46 @@ export function QualityModule({
                                             </div>
 
                                             <div className="quality-detail-nc-action">
-                                                <button
-                                                    type="button"
-                                                    className={`card-btn ${!isNcOk ? 'highlight' : ''}`}
-                                                    title={
-                                                        isNcOk
-                                                            ? 'Reabrir pendência de reinspeção'
-                                                            : 'Marcar reinspeção como OK'
-                                                    }
-                                                    onClick={() => {
-                                                        if (isNcOk) {
+                                                {!isNcOk ? (
+                                                    canMarkReinspectionDone ? (
+                                                        <button
+                                                            type="button"
+                                                            className="card-btn highlight"
+                                                            title="Marcar reinspeção como feita (OK)"
+                                                            onClick={() =>
+                                                                setClosingModal({
+                                                                    mode: 'toggle-nc',
+                                                                    record: activeDetailRecord,
+                                                                    nc,
+                                                                    note: nc.reinspectionClosingNote ?? '',
+                                                                })
+                                                            }
+                                                            disabled={!activeDetailRecord.firestoreId}
+                                                        >
+                                                            Marcar reinspeção feita
+                                                        </button>
+                                                    ) : null
+                                                ) : canReopenReinspection ? (
+                                                    <button
+                                                        type="button"
+                                                        className="card-btn"
+                                                        title="Reabrir pendência de reinspeção"
+                                                        onClick={() =>
                                                             onToggleNonConformityStatus(
                                                                 activeDetailRecord,
                                                                 nc.id,
                                                                 'Pendente',
                                                             )
-                                                        } else {
-                                                            setClosingModal({
-                                                                mode: 'toggle-nc',
-                                                                record: activeDetailRecord,
-                                                                nc,
-                                                                note: nc.reinspectionClosingNote ?? '',
-                                                            })
                                                         }
-                                                    }}
-                                                    disabled={!activeDetailRecord.firestoreId}
-                                                >
-                                                    {isNcOk ? 'Reabrir' : 'Marcar OK'}
-                                                </button>
+                                                        disabled={!activeDetailRecord.firestoreId}
+                                                    >
+                                                        Reabrir
+                                                    </button>
+                                                ) : (
+                                                    <span className="rework-state-badge done">
+                                                        Reinspeção feita
+                                                    </span>
+                                                )}
                                             </div>
                                         </article>
                                     )
@@ -2599,7 +2681,7 @@ export function QualityModule({
             {/* ══════════════════════════════════════════════════
                 EDIT MODAL (FULL CHECKLIST + NÃO CONFORMIDADES)
                ══════════════════════════════════════════════════ */}
-            {editingRecord ? (
+            {editingRecord && canEdit ? (
                 <div
                     className="modal-overlay"
                     role="dialog"

@@ -12,6 +12,7 @@ interface QualityCalendarProps {
     records: QualityInspectionRecord[]
     schedules: QualityScheduleRecord[]
     isSaving: boolean
+    readOnly?: boolean
     onSaveSchedule: (date: string, uhs: string[]) => Promise<boolean>
     onTransferSchedule: (fromDate: string, toDate: string, uhs: string[]) => Promise<boolean>
     onNotify: (message: string, type?: NoticeType) => void
@@ -64,6 +65,7 @@ export function QualityCalendar({
     records,
     schedules,
     isSaving,
+    readOnly = false,
     onSaveSchedule,
     onTransferSchedule,
     onNotify,
@@ -378,6 +380,7 @@ export function QualityCalendar({
     }
 
     const openPicker = () => {
+        if (readOnly) return
         setIsTransferOpen(false)
         setDraftUhs([...selectedUhs])
         setPickerFloor('Todos')
@@ -386,6 +389,7 @@ export function QualityCalendar({
     }
 
     const openTransfer = (initialUhs?: string[]) => {
+        if (readOnly) return
         if (selectedUhs.length === 0) {
             onNotify('Nenhuma UH programada neste dia para repassar.', 'info')
             return
@@ -483,6 +487,7 @@ export function QualityCalendar({
 
     const handleQuickAdd = async (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault()
+        if (readOnly) return
         const tokens = quickAddInput
             .split(/[\s,;]+/)
             .map((part) => normalizeUh(part))
@@ -526,11 +531,13 @@ export function QualityCalendar({
     }
 
     const handleRemoveUh = async (uhToRemove: string) => {
+        if (readOnly) return
         const nextUhs = selectedUhs.filter((item) => item !== uhToRemove)
         await onSaveSchedule(selectedDate, nextUhs)
     }
 
     const handleClearDay = async () => {
+        if (readOnly) return
         if (selectedUhs.length === 0) return
         const ok = await onSaveSchedule(selectedDate, [])
         if (ok) {
@@ -613,9 +620,11 @@ export function QualityCalendar({
                             <span
                                 className={`qcal-header-hint ${isTransferOpen ? 'is-transfer-mode' : ''}`}
                             >
-                                {isTransferOpen
-                                    ? 'Modo repasse ativo: clique no dia de destino no calendário'
-                                    : 'Selecione um dia para definir ou acompanhar as UHs'}
+                                {readOnly
+                                    ? 'Modo consulta: selecione um dia para visualizar as UHs programadas'
+                                    : isTransferOpen
+                                      ? 'Modo repasse ativo: clique no dia de destino no calendário'
+                                      : 'Selecione um dia para definir ou acompanhar as UHs'}
                             </span>
                         </div>
                         <div className="qcal-nav-controls">
@@ -785,7 +794,7 @@ export function QualityCalendar({
                             <h3>{formatLongDatePT(selectedDate)}</h3>
                         </div>
 
-                        {!isPickerOpen && !isTransferOpen ? (
+                        {!readOnly && !isPickerOpen && !isTransferOpen ? (
                             <div className="qcal-day-head-actions">
                                 {selectedUhs.length > 0 ? (
                                     <button
@@ -830,7 +839,7 @@ export function QualityCalendar({
                     ) : null}
 
                     {/* Visual Multi-Select Room Picker */}
-                    {isPickerOpen ? (
+                    {!readOnly && isPickerOpen ? (
                         <div className="qcal-picker-box">
                             <div className="qcal-picker-head">
                                 <strong>Escolha as UHs para {formatDateBR(selectedDate)}</strong>
@@ -934,7 +943,7 @@ export function QualityCalendar({
                                 </div>
                             </div>
                         </div>
-                    ) : isTransferOpen ? (
+                    ) : !readOnly && isTransferOpen ? (
                         <div className="qcal-transfer-box">
                             <div className="qcal-picker-head">
                                 <strong>Repassar UHs de {formatDateBR(selectedDate)}</strong>
@@ -1169,23 +1178,25 @@ export function QualityCalendar({
                     ) : (
                         <>
                             {/* Quick Add Form */}
-                            <form className="qcal-quick-add" onSubmit={handleQuickAdd}>
-                                <input
-                                    type="text"
-                                    value={quickAddInput}
-                                    onChange={(e) => setQuickAddInput(e.target.value)}
-                                    placeholder="Adicionar UH rápida (ex: 101, 205, 310)"
-                                    aria-label="Adicionar UHs rapidamente"
-                                    disabled={isSaving}
-                                />
-                                <button
-                                    type="submit"
-                                    className="ghost-btn qcal-quick-add-btn"
-                                    disabled={isSaving || !quickAddInput.trim()}
-                                >
-                                    + Adicionar
-                                </button>
-                            </form>
+                            {!readOnly ? (
+                                <form className="qcal-quick-add" onSubmit={handleQuickAdd}>
+                                    <input
+                                        type="text"
+                                        value={quickAddInput}
+                                        onChange={(e) => setQuickAddInput(e.target.value)}
+                                        placeholder="Adicionar UH rápida (ex: 101, 205, 310)"
+                                        aria-label="Adicionar UHs rapidamente"
+                                        disabled={isSaving}
+                                    />
+                                    <button
+                                        type="submit"
+                                        className="ghost-btn qcal-quick-add-btn"
+                                        disabled={isSaving || !quickAddInput.trim()}
+                                    >
+                                        + Adicionar
+                                    </button>
+                                </form>
+                            ) : null}
 
                             {/* Filter Pills when day has UHs */}
                             {selectedUhs.length > 0 ? (
@@ -1213,15 +1224,17 @@ export function QualityCalendar({
                                             Concluídas ({selectedDayDoneCount})
                                         </button>
                                     </div>
-                                    <button
-                                        type="button"
-                                        className="qcal-clear-day-btn"
-                                        onClick={handleClearDay}
-                                        disabled={isSaving}
-                                        title="Remover todas as UHs deste dia"
-                                    >
-                                        Limpar dia
-                                    </button>
+                                    {!readOnly ? (
+                                        <button
+                                            type="button"
+                                            className="qcal-clear-day-btn"
+                                            onClick={handleClearDay}
+                                            disabled={isSaving}
+                                            title="Remover todas as UHs deste dia"
+                                        >
+                                            Limpar dia
+                                        </button>
+                                    ) : null}
                                 </div>
                             ) : null}
 
@@ -1239,7 +1252,9 @@ export function QualityCalendar({
                                         </div>
                                         <p>Nenhuma UH programada para este dia.</p>
                                         <span>
-                                            Clique em <strong>Selecionar UHs</strong> ou digite os números acima. As UHs serão marcadas como concluídas automaticamente assim que o checklist for registrado.
+                                            {readOnly
+                                                ? 'A programação de vistorias da Qualidade é gerenciada pela equipe da Qualidade.'
+                                                : 'Clique em Selecionar UHs ou digite os números acima. As UHs serão marcadas como concluídas automaticamente assim que o checklist for registrado.'}
                                         </span>
                                     </div>
                                 ) : filteredScheduledItems.length === 0 ? (
@@ -1303,34 +1318,36 @@ export function QualityCalendar({
                                                 </div>
                                             </div>
 
-                                            <div className="qcal-uh-actions">
-                                                <button
-                                                    type="button"
-                                                    className="qcal-uh-transfer"
-                                                    onClick={() => openTransfer([uh])}
-                                                    disabled={isSaving}
-                                                    aria-label={`Repassar UH ${uh} para outro dia`}
-                                                    title="Repassar para outro dia"
-                                                >
-                                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
-                                                        <path d="M5 12h14" />
-                                                        <path d="m13 5 7 7-7 7" />
-                                                    </svg>
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    className="qcal-uh-remove"
-                                                    onClick={() => handleRemoveUh(uh)}
-                                                    disabled={isSaving}
-                                                    aria-label={`Remover UH ${uh} da programação`}
-                                                    title="Remover da programação"
-                                                >
-                                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                                                        <line x1="18" y1="6" x2="6" y2="18" />
-                                                        <line x1="6" y1="6" x2="18" y2="18" />
-                                                    </svg>
-                                                </button>
-                                            </div>
+                                            {!readOnly ? (
+                                                <div className="qcal-uh-actions">
+                                                    <button
+                                                        type="button"
+                                                        className="qcal-uh-transfer"
+                                                        onClick={() => openTransfer([uh])}
+                                                        disabled={isSaving}
+                                                        aria-label={`Repassar UH ${uh} para outro dia`}
+                                                        title="Repassar para outro dia"
+                                                    >
+                                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+                                                            <path d="M5 12h14" />
+                                                            <path d="m13 5 7 7-7 7" />
+                                                        </svg>
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        className="qcal-uh-remove"
+                                                        onClick={() => handleRemoveUh(uh)}
+                                                        disabled={isSaving}
+                                                        aria-label={`Remover UH ${uh} da programação`}
+                                                        title="Remover da programação"
+                                                    >
+                                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                                            <line x1="18" y1="6" x2="6" y2="18" />
+                                                            <line x1="6" y1="6" x2="18" y2="18" />
+                                                        </svg>
+                                                    </button>
+                                                </div>
+                                            ) : null}
                                         </div>
                                     ))
                                 )}
